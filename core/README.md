@@ -11,14 +11,14 @@ This is Phase 4a of the wasm-ready core plan. The canonical plan lives in
 
 | File | Contents |
 |---|---|
-| `src/types.jl` | `AbstractMoneyModel` / `AbstractTransactionModel` with the built-in model structs, plus `SimConfig`, `TaxConfig`, `VatConfig`, `WealthConfig`, `PopulationConfig`, `GovernmentConfig`, `GdpConfig`, `AdaptationConfig`, `BankConfig`, `LoanCircuitConfig` |
+| `src/types.jl` | `AbstractMoneyModel` / `AbstractTransactionModel` / `AbstractTax` / `AbstractAdaptation` with their built-in structs, plus `SimConfig`, `VatConfig`, `WealthConfig`, `PopulationConfig`, `GovernmentConfig`, `GdpConfig`, `BankConfig`, `LoanCircuitConfig` |
 | `src/state.jl` | `SimState` (structure-of-arrays), `ResultBuffers`, `SimResult` |
 | `src/metrics.jl` | Gini, mean/total/min/max, cumulative percentile shares, income Gini, tax scale, public debt, VAT, loan-circuit series |
 | `src/transactions.jl` | Yard-sale transactions, the GDP volume target, and the paper-2 consumer–supplier model |
-| `src/taxes.jl` | Wealth levy, progressive income tax and demurrage tax with legacy target scaling, VAT, all four recipient modes |
+| `src/taxes.jl` | `tax_step!` dispatch for the wealth levy, progressive income tax and demurrage tax with legacy target scaling, VAT, and all four redistribution recipient modes |
 | `src/money_models.jl` | `step_money!` dispatch for fixed money, SUMSY (GI + demurrage, settlement granularity, typed GI), homogeneous debt-based interest, post-Keynesian bank, and the paper-1 loan circuit |
 | `src/population.jl` | Fixed population, births/deaths/aging, typed GI eligibility, initial age shares |
-| `src/adaptations.jl` | Money injection and destruction (total, per-actor, one-time, half-balance) and equal distribution |
+| `src/adaptations.jl` | `AdaptationSchedule` of inject/destroy/equalise actions, applied in order |
 | `src/countries.jl` | Typed country datasets, Belgium 2023, unequal-wealth and unequal-income distribution, `country_config` derivation |
 | `src/run.jl` | `run_simulation` / `run_simulation!` |
 
@@ -68,8 +68,11 @@ SimConfig(
     tax = TaxConfig(kind = TaxKind.NONE))
 ```
 
-`SimConfig{M, T}` is parametric over the two models, so `run_simulation` stays
-type-stable and the wasm build specializes each built-in combination.
+`SimConfig{M, T, X, S}` is parametric over the money model, transaction model,
+tax scheme, and adaptation schedule, so `run_simulation` stays type-stable and
+the wasm build specializes each built-in combination. `initial_income` (the
+projected income used by VAT and the income assessment) is a top-level config
+field, not a tax parameter.
 
 ## Adding a money or transaction model
 
@@ -99,15 +102,58 @@ base). A transaction model follows the same pattern with
 `transactions_step!`; `supplier_count` / `suppliers_gi_eligible` /
 `transactions_enabled` have defaults.
 
-The integer model codes in `sim.wasm` are the ABI's serialization detail: the
-boundary maps a code to one of the built-in model structs. A model defined
-natively needs no code, and a JS-side model needs an ABI entry that constructs
-it.
+## Adding a tax or adaptation
 
-The remaining named values (`TaxKind`, `TaxRecipient`, `AdaptationMode`,
-`LoanRandomMode`, `WealthDistribution`) are still `const Int32` modules because
-WasmTarget cannot lower `@enum` equality; they are candidates for the same
-treatment if tax or adaptation models need to become extensible too.
+Taxes dispatch on types as well:
+
+```julia
+struct LandTax <: AbstractTax
+    rate::Int64      # ppm
+    interval::Int
+end
+
+function MoneySimCore.tax_step!(state::SimState, tax::LandTax,
+                                money::AbstractMoneyModel, period::Int;
+                                rng = nothing)
+    mod(period, tax.interval) == 0 || return MONEY_ZERO
+    # ... levy state.wealth and call redistribute! ...
+end
+
+cfg = SimConfig(tax = LandTax(ppm(0.02), 12), ...)
+```
+
+Hooks with defaults: `tax_interval`, `tax_recipient`, `tax_allow_negative`,
+`validate_tax_model`.
+
+Adaptations are a schedule of actions:
+
+```julia
+struct SovereignFund <: AbstractAdaptation
+    enabled::Bool
+    amount::Money
+    interval::Int
+end
+
+MoneySimCore.apply_adaptation!(state::SimState, a::SovereignFund,
+                               money::AbstractMoneyModel, period::Int) = ...
+
+cfg = SimConfig(adaptations = AdaptationSchedule((SovereignFund(true, money(10), 12),)), ...)
+```
+
+The schedule is walked recursively rather than with a `for` loop: a loop over a
+heterogeneous tuple lowers to a dynamic call, which WasmTarget cannot compile.
+The built-in `standard_adaptations(...)` keeps the wasm build on one schedule
+type.
+
+The integer model, tax, and adaptation codes in `sim.wasm` are the ABI's
+serialization detail: the boundary maps a code to one of the built-in structs.
+A model, tax, or action defined natively needs no code, and a JS-side one needs
+an ABI entry that constructs it.
+
+The remaining named values (`TaxRecipient`, `WealthDistribution`,
+`LoanRandomMode`) are still `const Int32` modules because WasmTarget cannot
+lower `@enum` equality; they are candidates for the same treatment if those
+become extensible too.
 
 ## Not here yet
 

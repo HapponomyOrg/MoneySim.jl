@@ -242,7 +242,7 @@ function country_config(country::CountryData;
                         seed::Integer = 42,
                         wealth_distribution::WealthDistribution.Kind =
                             WealthDistribution.EQUAL,
-                        tax_kind::TaxKind.Kind = TaxKind.INCOME,
+                        tax::Union{Nothing, AbstractTax} = nothing,
                         tax_interval::Integer = 12,
                         target_revenue::Union{Nothing, Money} = nothing,
                         deficit_spending::Bool = false,
@@ -274,7 +274,9 @@ function country_config(country::CountryData;
                                         transfer_rate = 0.2,
                                         wealth_advantage = wealth_advantage)
 
-    tax = if tax_kind === TaxKind.INCOME
+    tax_config = if tax !== nothing
+        tax
+    else
         rates = copy(country.government.tax_rates)
         brackets = Vector{Money}(undef, length(country.government.tax_brackets) + 1)
         for i in eachindex(country.government.tax_brackets)
@@ -284,14 +286,11 @@ function country_config(country::CountryData;
         target = target_revenue === nothing ?
             div(country.government.income * count, population_total(country)) :
             target_revenue
-        TaxConfig(kind = TaxKind.INCOME, interval = tax_interval,
+        IncomeTax(interval = tax_interval,
                   recipient = TaxRecipient.EVERYONE,
                   brackets = brackets, bracket_rates = rates,
                   target_revenue = target,
-                  scale_to_target = target > MONEY_ZERO,
-                  notional = unequal_income(country, count; period = tax_interval))
-    else
-        TaxConfig(kind = TaxKind.NONE)
+                  scale_to_target = target > MONEY_ZERO)
     end
 
     expenses = government_enabled ?
@@ -310,10 +309,11 @@ function country_config(country::CountryData;
     return SimConfig(periods = periods, seed = seed,
                      record_interval = record_interval,
                      money = money, wealth = wealth,
-                     transactions = transactions, tax = tax,
+                     transactions = transactions, tax = tax_config,
                      population = PopulationConfig(count = count),
                      government = government, gdp = gdp,
-                     adaptations = AdaptationConfig())
+                     initial_income = unequal_income(country, count;
+                                                     period = tax_interval))
 end
 
 export CountryPopulation, CountryInequality, CountryCivilian

@@ -3,27 +3,11 @@
 # Values are named and grouped by concern. No bare integer codes are used at
 # call sites; enums live in small modules so they are always qualified.
 
-module AdaptationMode
-    const Kind = Int32
-    const NONE = Int32(0)
-    const TOTAL = Int32(1)
-    const PER_ACTOR = Int32(2)
-    const HALF_BALANCE = Int32(3)
-end
-
 module LoanRandomMode
     const Kind = Int32
     const FIXED = Int32(0)
     const GROWTH = Int32(1)
     const LOAN_RATE = Int32(2)
-end
-
-module TaxKind
-    const Kind = Int32
-    const NONE = Int32(0)
-    const WEALTH = Int32(1)
-    const INCOME = Int32(2)
-    const DEMURRAGE = Int32(3)
 end
 
 module TaxRecipient
@@ -129,39 +113,105 @@ function ConsumerSupplierTransactions(; enabled::Bool = false,
 end
 
 """
-    TaxConfig
+    AbstractTax
 
-Wealth-tax settings for the minimal path. Income and demurrage taxes are added
-in Phase 4.
+Base type for tax schemes. A tax is a struct with its parameters plus a
+`tax_step!(state, tax, money, period; rng)` method; new schemes need no core
+edits.
 """
-struct TaxConfig
-    kind::TaxKind.Kind
+abstract type AbstractTax end
+
+"""No tax is assessed."""
+struct NoTax <: AbstractTax end
+
+"""Flat wealth levy on positive balances."""
+struct WealthTax <: AbstractTax
     rate::Int64
     interval::Int
     recipient::TaxRecipient.Kind
     recipient_actor::Int
+end
+
+function WealthTax(; rate::Real = 0.0, interval::Integer = 0,
+                   recipient::TaxRecipient.Kind = TaxRecipient.EVERYONE,
+                   recipient_actor::Integer = 0)
+    return WealthTax(ppm(rate), Int(interval), recipient,
+                     Int(recipient_actor))
+end
+
+"""Progressive income tax with optional target-revenue scaling."""
+struct IncomeTax <: AbstractTax
+    interval::Int
     brackets::Vector{Money}
     bracket_rates::Vector{Int64}
     target_revenue::Money
     scale_to_target::Bool
-    notional::Vector{Money}
     allow_negative::Bool
+    recipient::TaxRecipient.Kind
+    recipient_actor::Int
 end
 
-function TaxConfig(; kind::TaxKind.Kind = TaxKind.NONE,
-                   rate::Real = 0.0,
-                   interval::Integer = 0,
-                   recipient::TaxRecipient.Kind = TaxRecipient.EVERYONE,
-                   recipient_actor::Integer = 0,
+function IncomeTax(; interval::Integer = 0,
                    brackets::Vector{Money} = Money[],
                    bracket_rates::Vector{Int64} = Int64[],
                    target_revenue::Money = MONEY_ZERO,
                    scale_to_target::Bool = false,
-                   notional::Vector{Money} = Money[],
-                   allow_negative::Bool = false)
-    return TaxConfig(kind, ppm(rate), Int(interval), recipient,
-                     Int(recipient_actor), brackets, bracket_rates,
-                     target_revenue, scale_to_target, notional, allow_negative)
+                   allow_negative::Bool = false,
+                   recipient::TaxRecipient.Kind = TaxRecipient.EVERYONE,
+                   recipient_actor::Integer = 0)
+    return IncomeTax(Int(interval), brackets, bracket_rates, target_revenue,
+                     scale_to_target, allow_negative, recipient,
+                     Int(recipient_actor))
+end
+
+"""Demurrage tax on `balance - demurrage_free`, with the income-tax bracket
+machinery."""
+struct DemurrageTax <: AbstractTax
+    interval::Int
+    brackets::Vector{Money}
+    bracket_rates::Vector{Int64}
+    target_revenue::Money
+    scale_to_target::Bool
+    allow_negative::Bool
+    recipient::TaxRecipient.Kind
+    recipient_actor::Int
+end
+
+function DemurrageTax(; interval::Integer = 0,
+                      brackets::Vector{Money} = Money[],
+                      bracket_rates::Vector{Int64} = Int64[],
+                      target_revenue::Money = MONEY_ZERO,
+                      scale_to_target::Bool = false,
+                      allow_negative::Bool = false,
+                      recipient::TaxRecipient.Kind = TaxRecipient.EVERYONE,
+                      recipient_actor::Integer = 0)
+    return DemurrageTax(Int(interval), brackets, bracket_rates, target_revenue,
+                        scale_to_target, allow_negative, recipient,
+                        Int(recipient_actor))
+end
+
+# Tax hooks, each with a default so a new scheme only implements what it uses.
+tax_interval(::AbstractTax) = 0
+tax_interval(tax::WealthTax) = tax.interval
+tax_interval(tax::IncomeTax) = tax.interval
+tax_interval(tax::DemurrageTax) = tax.interval
+
+tax_recipient(::AbstractTax) = (TaxRecipient.EVERYONE, 0)
+tax_recipient(tax::WealthTax) = (tax.recipient, tax.recipient_actor)
+tax_recipient(tax::IncomeTax) = (tax.recipient, tax.recipient_actor)
+tax_recipient(tax::DemurrageTax) = (tax.recipient, tax.recipient_actor)
+
+tax_allow_negative(::AbstractTax) = false
+tax_allow_negative(tax::IncomeTax) = tax.allow_negative
+tax_allow_negative(tax::DemurrageTax) = tax.allow_negative
+
+validate_tax_model(::AbstractTax) = CONFIG_OK
+function validate_tax_model(tax::Union{IncomeTax, DemurrageTax})
+    tax.interval >= 0 || return CONFIG_BAD_TAX_INTERVAL
+    (isempty(tax.bracket_rates) ||
+     length(tax.brackets) != length(tax.bracket_rates)) &&
+        return CONFIG_BAD_TAX_BRACKETS
+    return CONFIG_OK
 end
 
 """
@@ -205,53 +255,124 @@ function GdpConfig(; enabled::Bool = false,
 end
 
 """
-    AdaptationConfig
+    AbstractAdaptation
 
-Money injection and destruction. Amounts are totals per interval, split
- equally among alive actors.
+Base type for model adaptations. A schedule is a tuple of actions; a new
+action only needs a struct and an `apply_adaptation!` method.
 """
-struct AdaptationConfig
-    inject_mode::AdaptationMode.Kind
-    inject_amount::Money
-    inject_interval::Int
-    inject_one_time::Bool
-    destroy_mode::AdaptationMode.Kind
-    destroy_amount::Money
-    destroy_interval::Int
-    destroy_one_time::Bool
-    equal_distribution::Bool
-    equal_interval::Int
+abstract type AbstractAdaptation end
+
+"""Split a total amount equally among alive actors."""
+struct InjectTotal <: AbstractAdaptation
+    enabled::Bool
+    amount::Money
+    interval::Int
+    one_time::Bool
 end
 
-function AdaptationConfig(; inject_mode::AdaptationMode.Kind = AdaptationMode.NONE,
-                          inject_enabled::Union{Nothing, Bool} = nothing,
-                          inject_amount::Money = MONEY_ZERO,
-                          inject_interval::Integer = 1,
-                          inject_one_time::Bool = false,
-                          destroy_mode::AdaptationMode.Kind = AdaptationMode.NONE,
-                          destroy_enabled::Union{Nothing, Bool} = nothing,
-                          destroy_amount::Money = MONEY_ZERO,
-                          destroy_interval::Integer = 1,
-                          destroy_one_time::Bool = false,
-                          equal_distribution::Bool = false,
-                          equal_interval::Integer = 0)
-    resolved_inject = inject_enabled === nothing ? inject_mode :
-        (inject_enabled ? AdaptationMode.TOTAL : AdaptationMode.NONE)
-    resolved_destroy = destroy_enabled === nothing ? destroy_mode :
-        (destroy_enabled ? AdaptationMode.TOTAL : AdaptationMode.NONE)
-    return AdaptationConfig(resolved_inject, inject_amount, Int(inject_interval),
-                            inject_one_time, resolved_destroy, destroy_amount,
-                            Int(destroy_interval), destroy_one_time,
-                            equal_distribution, Int(equal_interval))
+InjectTotal(; enabled::Bool = false, amount::Money = MONEY_ZERO,
+            interval::Integer = 0, one_time::Bool = false) =
+    InjectTotal(enabled, amount, Int(interval), one_time)
+
+"""Give every alive actor the amount."""
+struct InjectPerActor <: AbstractAdaptation
+    enabled::Bool
+    amount::Money
+    interval::Int
+    one_time::Bool
 end
 
-"""
-    VatConfig
+InjectPerActor(; enabled::Bool = false, amount::Money = MONEY_ZERO,
+               interval::Integer = 0, one_time::Bool = false) =
+    InjectPerActor(enabled, amount, Int(interval), one_time)
 
-Value-added tax collected on accumulated income. `rate` is the headline rate
-in ppm; the collected amount uses `rate / (1 + rate)`. When
-`deduct_from_taxes` is set, collected VAT reduces the next tax assessment.
+"""Destroy a total amount, split equally among alive actors."""
+struct DestroyTotal <: AbstractAdaptation
+    enabled::Bool
+    amount::Money
+    interval::Int
+    one_time::Bool
+end
+
+DestroyTotal(; enabled::Bool = false, amount::Money = MONEY_ZERO,
+             interval::Integer = 0, one_time::Bool = false) =
+    DestroyTotal(enabled, amount, Int(interval), one_time)
+
+"""Destroy the amount from every alive actor."""
+struct DestroyPerActor <: AbstractAdaptation
+    enabled::Bool
+    amount::Money
+    interval::Int
+    one_time::Bool
+end
+
+DestroyPerActor(; enabled::Bool = false, amount::Money = MONEY_ZERO,
+                interval::Integer = 0, one_time::Bool = false) =
+    DestroyPerActor(enabled, amount, Int(interval), one_time)
+
+"""Destroy half of every alive balance."""
+struct DestroyHalf <: AbstractAdaptation
+    enabled::Bool
+    one_time::Bool
+end
+
+DestroyHalf(; enabled::Bool = false, one_time::Bool = false) =
+    DestroyHalf(enabled, one_time)
+
+"""Set every alive balance to the mean."""
+struct EqualDistribution <: AbstractAdaptation
+    enabled::Bool
+    interval::Int
+end
+
+EqualDistribution(; enabled::Bool = false, interval::Integer = 0) =
+    EqualDistribution(enabled, Int(interval))
+
 """
+    AdaptationSchedule{A}
+
+An ordered tuple of adaptation actions. A custom schedule is just a different
+tuple; the engine iterates it in order.
+"""
+struct AdaptationSchedule{A <: Tuple}
+    actions::A
+end
+
+AdaptationSchedule() = AdaptationSchedule(())
+
+"""
+    standard_adaptations(; ...)
+
+The six built-in actions in engine order: inject, destroy, equalise. Disabled
+actions are no-ops, which keeps the wasm build on a single schedule type.
+"""
+function standard_adaptations(; inject_amount::Money = MONEY_ZERO,
+                              inject_total::Bool = false,
+                              inject_per_actor::Bool = false,
+                              inject_interval::Integer = 0,
+                              inject_one_time::Bool = false,
+                              destroy_amount::Money = MONEY_ZERO,
+                              destroy_total::Bool = false,
+                              destroy_per_actor::Bool = false,
+                              destroy_half::Bool = false,
+                              destroy_interval::Integer = 0,
+                              destroy_one_time::Bool = false,
+                              equal_distribution::Bool = false,
+                              equal_interval::Integer = 0)
+    return AdaptationSchedule((
+        InjectTotal(inject_total, inject_amount, Int(inject_interval),
+                    inject_one_time),
+        InjectPerActor(inject_per_actor, inject_amount, Int(inject_interval),
+                       inject_one_time),
+        DestroyTotal(destroy_total, destroy_amount, Int(destroy_interval),
+                     destroy_one_time),
+        DestroyPerActor(destroy_per_actor, destroy_amount,
+                        Int(destroy_interval), destroy_one_time),
+        DestroyHalf(destroy_half, destroy_one_time),
+        EqualDistribution(equal_distribution, Int(equal_interval)),
+    ))
+end
+
 struct VatConfig
     enabled::Bool
     rate::Int64
@@ -449,18 +570,20 @@ parameters, so the engine is type-stable and new models need no core edits.
 `periods` counts simulation steps; `record_interval` controls how often
 aggregates are recorded.
 """
-struct SimConfig{M <: AbstractMoneyModel, T <: AbstractTransactionModel}
+struct SimConfig{M <: AbstractMoneyModel, T <: AbstractTransactionModel,
+                  X <: AbstractTax, S <: AdaptationSchedule}
     periods::Int
     seed::UInt64
     record_interval::Int
     money::M
     wealth::WealthConfig
     transactions::T
-    tax::TaxConfig
+    tax::X
+    initial_income::Vector{Money}
     population::PopulationConfig
     government::GovernmentConfig
     gdp::GdpConfig
-    adaptations::AdaptationConfig
+    adaptations::S
     vat::VatConfig
 end
 
@@ -470,16 +593,21 @@ function SimConfig(; periods::Integer = 100,
                    money::M = FixedMoney(),
                    wealth::WealthConfig = WealthConfig(),
                    transactions::T = YardSaleTransactions(),
-                   tax::TaxConfig = TaxConfig(),
+                   tax::X = NoTax(),
+                   initial_income::Vector{Money} = Money[],
                    population::PopulationConfig = PopulationConfig(),
                    government::GovernmentConfig = GovernmentConfig(),
                    gdp::GdpConfig = GdpConfig(),
-                   adaptations::AdaptationConfig = AdaptationConfig(),
+                   adaptations::S = AdaptationSchedule(),
                    vat::VatConfig = VatConfig()) where {M <: AbstractMoneyModel,
-                                                        T <: AbstractTransactionModel}
-    return SimConfig{typeof(money), typeof(transactions)}(
+                                                        T <: AbstractTransactionModel,
+                                                        X <: AbstractTax,
+                                                        S <: AdaptationSchedule}
+    return SimConfig{typeof(money), typeof(transactions), typeof(tax),
+                     typeof(adaptations)}(
         Int(periods), UInt64(seed), Int(record_interval), money, wealth,
-        transactions, tax, population, government, gdp, adaptations, vat)
+        transactions, tax, initial_income, population, government, gdp,
+        adaptations, vat)
 end
 
 const CONFIG_OK = Int32(0)
@@ -526,15 +654,11 @@ function validate_config(cfg::SimConfig)::Int32
     code == CONFIG_OK || return code
     code = validate_transaction_model(cfg.transactions)
     code == CONFIG_OK || return code
-    cfg.tax.interval >= 0 || return CONFIG_BAD_TAX_INTERVAL
+    code = validate_tax_model(cfg.tax)
+    code == CONFIG_OK || return code
     if cfg.wealth.distribution === WealthDistribution.CUSTOM &&
        length(cfg.wealth.custom) < cfg.population.count
         return CONFIG_BAD_WEALTH
-    end
-    if cfg.tax.kind === TaxKind.INCOME || cfg.tax.kind === TaxKind.DEMURRAGE
-        (isempty(cfg.tax.bracket_rates) ||
-         length(cfg.tax.brackets) != length(cfg.tax.bracket_rates)) &&
-            return CONFIG_BAD_TAX_BRACKETS
     end
     if cfg.vat.enabled && cfg.vat.interval <= 0
         return CONFIG_BAD_TAX_INTERVAL
@@ -546,17 +670,22 @@ function validate_config(cfg::SimConfig)::Int32
     return CONFIG_OK
 end
 
-export AbstractMoneyModel, AbstractTransactionModel
+export AbstractMoneyModel, AbstractTransactionModel, AbstractTax
+export AbstractAdaptation, AdaptationSchedule, standard_adaptations
+export InjectTotal, InjectPerActor, DestroyTotal, DestroyPerActor
+export DestroyHalf, EqualDistribution
 export FixedMoney, SuMSyMoney, DebtBasedMoney, LoanCircuitMoney
 export YardSaleTransactions, ConsumerSupplierTransactions
+export NoTax, WealthTax, IncomeTax, DemurrageTax
 export money_interval, is_loan_circuit, money_collapsed
 export supplier_count, suppliers_gi_eligible, transactions_enabled
-export validate_money_model, validate_transaction_model
-export AdaptationMode, LoanRandomMode
-export TaxKind, TaxRecipient, WealthDistribution
-export TaxConfig, VatConfig, WealthConfig
+export tax_interval, tax_recipient, tax_allow_negative
+export validate_money_model, validate_transaction_model, validate_tax_model
+export LoanRandomMode
+export TaxRecipient, WealthDistribution
+export VatConfig, WealthConfig
 export PopulationConfig
-export GovernmentConfig, GdpConfig, AdaptationConfig, BankConfig, LoanCircuitConfig, SimConfig
+export GovernmentConfig, GdpConfig, BankConfig, LoanCircuitConfig, SimConfig
 export CONFIG_OK, CONFIG_BAD_PERIODS, CONFIG_BAD_RECORD_INTERVAL
 export CONFIG_BAD_POPULATION, CONFIG_BAD_MONEY_INTERVAL, CONFIG_BAD_TAX_INTERVAL
 export CONFIG_BAD_WEALTH, CONFIG_BAD_TRANSFERS, CONFIG_BAD_TAX_BRACKETS

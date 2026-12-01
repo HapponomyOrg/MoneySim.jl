@@ -35,7 +35,7 @@ using EconoSimCore
                                 guaranteed_income = money(0),
                                 demurrage = make_tiers(0.0)),
             transactions = YardSaleTransactions(enabled = false),
-            tax = TaxConfig(kind = TaxKind.NONE))
+            tax = NoTax())
 
         result = run_simulation(cfg)
         @test result.periods == 10
@@ -65,7 +65,7 @@ using EconoSimCore
                                 guaranteed_income = money(2_000),
                                 demurrage = make_tiers(0.01)),
             transactions = YardSaleTransactions(enabled = false),
-            tax = TaxConfig(kind = TaxKind.NONE))
+            tax = NoTax())
 
         result = run_simulation(cfg)
         @test result.periods == 1_000
@@ -84,12 +84,12 @@ using EconoSimCore
         state.income[3] = money(5_000)
 
         brackets = [money(1_000), money(5_000), typemax(Money)]
-        cfg = TaxConfig(kind = TaxKind.INCOME, interval = 1,
+        cfg = IncomeTax(interval = 1,
                         recipient = TaxRecipient.DESTROY,
                         brackets = brackets,
                         bracket_rates = Int64[100_000, 200_000, 300_000])
 
-        collected = tax_step_income!(state, cfg, 1)
+        collected = tax_step!(state, cfg, 1)
         @test collected == money(1_300)
         @test state.income == fill(zero(Money), 3)
         @test state.wealth[1] == money(900)
@@ -102,13 +102,13 @@ using EconoSimCore
         state.income[1] = money(1_000)
         state.income[2] = money(2_000)
         state.income[3] = money(5_000)
-        cfg = TaxConfig(kind = TaxKind.INCOME, interval = 1,
+        cfg = IncomeTax(interval = 1,
                         recipient = TaxRecipient.DESTROY,
                         brackets = brackets,
                         bracket_rates = Int64[100_000, 200_000, 300_000],
                         target_revenue = money(650),
                         scale_to_target = true)
-        collected = tax_step_income!(state, cfg, 1)
+        collected = tax_step!(state, cfg, 1)
         @test collected == money(650)
         @test isapprox(state.tax_scale, 0.5; atol = 1e-9)
 
@@ -117,13 +117,13 @@ using EconoSimCore
         state.income[1] = money(1_000)
         state.income[2] = money(2_000)
         state.income[3] = money(5_000)
-        cfg = TaxConfig(kind = TaxKind.INCOME, interval = 1,
+        cfg = IncomeTax(interval = 1,
                         recipient = TaxRecipient.DESTROY,
                         brackets = brackets,
                         bracket_rates = Int64[100_000, 200_000, 300_000],
                         target_revenue = money(1_950),
                         scale_to_target = true)
-        collected = tax_step_income!(state, cfg, 1)
+        collected = tax_step!(state, cfg, 1)
         @test collected == money(1_950)
         @test isapprox(state.tax_scale, 1.5; atol = 1e-9)
     end
@@ -131,7 +131,7 @@ using EconoSimCore
     @testset "government deficit" begin
         state = SimState(10)
         state.wealth .= money(1_000)
-        tax = TaxConfig(kind = TaxKind.NONE)
+        tax = NoTax()
 
         government = GovernmentConfig(enabled = true,
                                       expenses = money(1_500),
@@ -165,7 +165,7 @@ using EconoSimCore
                                              transactions_per_step = 200,
                                              transfer_rate = 0.2,
                                              wealth_advantage = 0.2),
-            tax = TaxConfig(kind = TaxKind.NONE))
+            tax = NoTax())
 
         result = run_simulation(cfg)
         @test result.periods == 10
@@ -238,9 +238,9 @@ using EconoSimCore
                                 guaranteed_income = money(0),
                                 demurrage = make_tiers(0.0)),
             transactions = YardSaleTransactions(enabled = false),
-            adaptations = AdaptationConfig(inject_enabled = true,
-                                           inject_amount = money(1_000),
-                                           inject_interval = 1)))
+            adaptations = standard_adaptations(inject_total = true,
+                                                inject_amount = money(1_000),
+                                                inject_interval = 1)))
         @test injected.total[end] == 2_000.0
 
         destroyed = run_simulation(SimConfig(
@@ -252,9 +252,9 @@ using EconoSimCore
                                 guaranteed_income = money(0),
                                 demurrage = make_tiers(0.0)),
             transactions = YardSaleTransactions(enabled = false),
-            adaptations = AdaptationConfig(destroy_enabled = true,
-                                           destroy_amount = money(1_000),
-                                           destroy_interval = 1)))
+            adaptations = standard_adaptations(destroy_total = true,
+                                                destroy_amount = money(1_000),
+                                                destroy_interval = 1)))
         @test destroyed.total[end] == 9_000.0
     end
 
@@ -291,7 +291,7 @@ using EconoSimCore
                                     guaranteed_income = money(0),
                                     demurrage = make_tiers(0.0)),
                 transactions = YardSaleTransactions(enabled = false),
-                tax = TaxConfig(kind = TaxKind.WEALTH, rate = 0.10, interval = 1,
+                tax = WealthTax(rate = 0.10, interval = 1,
                                 recipient = kind, recipient_actor = actor))
             return run_simulation(cfg)
         end
@@ -324,7 +324,7 @@ using EconoSimCore
                                 guaranteed_income = money(0),
                                 demurrage = make_tiers(0.0)),
             transactions = YardSaleTransactions(enabled = false),
-            tax = TaxConfig(kind = TaxKind.NONE)))
+            tax = NoTax()))
         @test custom.total[end] == 600.0
         @test custom.min[end] == 100.0
         @test custom.max[end] == 300.0
@@ -338,7 +338,7 @@ using EconoSimCore
                                 guaranteed_income = money(0),
                                 demurrage = make_tiers(0.0)),
             transactions = YardSaleTransactions(enabled = false),
-            tax = TaxConfig(kind = TaxKind.NONE)))
+            tax = NoTax()))
         @test concentrated.total[end] == 1_000.0
         @test isapprox(concentrated.gini[end], 0.9; atol = 1e-9)
     end
@@ -458,7 +458,7 @@ using EconoSimCore
 
         cfg = country_config(be; actors = 200, periods = 12,
                              wealth_distribution = WealthDistribution.CUSTOM,
-                             tax_kind = TaxKind.NONE,
+                             tax = NoTax(),
                              government_enabled = false,
                              record_interval = 12)
         result = run_simulation(cfg)
@@ -469,7 +469,7 @@ using EconoSimCore
         # Paper-3 direction checks at a 1,000-actor sample.
         a1 = country_config(be; actors = 1_000, periods = 120,
                             wealth_distribution = WealthDistribution.CUSTOM,
-                            tax_kind = TaxKind.NONE,
+                            tax = NoTax(),
                             government_enabled = false,
                             record_interval = 12)
         r1 = run_simulation(a1)
@@ -480,7 +480,7 @@ using EconoSimCore
                      population_total(be))
         a3 = country_config(be; actors = 1_000, periods = 120,
                             wealth_distribution = WealthDistribution.CUSTOM,
-                            tax_kind = TaxKind.INCOME, tax_interval = 12,
+                             tax_interval = 12,
                             target_revenue = target,
                             government_enabled = false,
                             record_interval = 12)
@@ -504,7 +504,7 @@ using EconoSimCore
                 transactions = YardSaleTransactions(enabled = true,
                                                  transactions_per_step = 50,
                                                  transfer_rate = 0.2),
-                tax = TaxConfig(kind = TaxKind.NONE))
+                tax = NoTax())
             return run_simulation(cfg).gini
         end
 
@@ -517,11 +517,11 @@ using EconoSimCore
         state.wealth[1] = money(1_000)
         state.wealth[2] = money(2_000)
         state.wealth[3] = money(5_000)
-        cfg = TaxConfig(kind = TaxKind.DEMURRAGE, interval = 1,
+        cfg = DemurrageTax(interval = 1,
                         recipient = TaxRecipient.DESTROY,
                         brackets = [money(1_000), money(5_000), typemax(Money)],
                         bracket_rates = Int64[100_000, 200_000, 300_000])
-        collected = tax_step_demurrage!(state, cfg, SuMSyMoney(), 1)
+        collected = tax_step!(state, cfg, SuMSyMoney(), 1)
         @test collected == money(1_300)
         @test state.wealth == [money(900), money(1_700), money(4_100)]
 
@@ -529,11 +529,11 @@ using EconoSimCore
         state.wealth[1] = money(1_000)
         state.wealth[2] = money(600)
         money_cfg = SuMSyMoney(demurrage_free = money(500))
-        flat = TaxConfig(kind = TaxKind.DEMURRAGE, interval = 1,
+        flat = DemurrageTax(interval = 1,
                          recipient = TaxRecipient.DESTROY,
                          brackets = [typemax(Money)],
                          bracket_rates = Int64[ppm(0.10)])
-        collected = tax_step_demurrage!(state, flat, money_cfg, 1)
+        collected = tax_step!(state, flat, money_cfg, 1)
         @test collected == money(60)
         @test state.wealth == [money(950), money(590)]
     end
@@ -546,7 +546,7 @@ using EconoSimCore
         end
         vat = VatConfig(enabled = true, rate = 0.10, interval = 1,
                         recipient = TaxRecipient.DESTROY)
-        collected = vat_step!(state, vat, TaxConfig(kind = TaxKind.NONE), 1)
+        collected = vat_step!(state, vat, NoTax(), 1)
         @test isapprox(currency(collected), 272.7273; atol = 1e-3)
         @test isapprox(currency(state.wealth[1]), 909.0909; atol = 1e-3)
         @test all(iszero, state.vat_eligible)
@@ -557,7 +557,7 @@ using EconoSimCore
         deduct = VatConfig(enabled = true, rate = 0.10, interval = 1,
                            deduct_from_taxes = true,
                            recipient = TaxRecipient.DESTROY)
-        vat_step!(state, deduct, TaxConfig(kind = TaxKind.NONE), 1)
+        vat_step!(state, deduct, NoTax(), 1)
         @test state.vat_deduction[1] == money(90.9091)
 
         # Projected income is part of the first VAT window, matching legacy
@@ -565,18 +565,18 @@ using EconoSimCore
         notional_cfg = SimConfig(
             periods = 1,
             population = PopulationConfig(count = 2),
-            tax = TaxConfig(kind = TaxKind.NONE,
-                            notional = [money(100), money(200)]))
+            tax = NoTax(),
+            initial_income = [money(100), money(200)])
         notional_state = SimState(2)
         reset_state!(notional_state, notional_cfg)
         @test notional_state.vat_eligible == [money(100), money(200)]
 
-        income_tax = TaxConfig(kind = TaxKind.INCOME, interval = 1,
+        income_tax = IncomeTax(interval = 1,
                                recipient = TaxRecipient.DESTROY,
                                brackets = [typemax(Money)],
                                bracket_rates = Int64[ppm(0.20)])
         state.income[1] = money(1_000)
-        collected = tax_step_income!(state, income_tax, 1)
+        collected = tax_step!(state, income_tax, 1)
         @test isapprox(currency(collected), 109.0909; atol = 1e-3)
         @test state.vat_deduction[1] == MONEY_ZERO
     end
@@ -589,7 +589,7 @@ using EconoSimCore
                                   equal_amount = money(100)),
             money = FixedMoney(),
             transactions = YardSaleTransactions(enabled = false),
-            tax = TaxConfig(kind = TaxKind.NONE))
+            tax = NoTax())
         result = run_simulation(cfg)
         @test result.total[end] == 1_000.0
         @test result.mean[end] == 100.0
@@ -643,9 +643,9 @@ using EconoSimCore
                 transactions = YardSaleTransactions(enabled = transactions > 0,
                                                  transactions_per_step = transactions,
                                                  transfer_rate = 0.2),
-                adaptations = AdaptationConfig(equal_distribution = equal,
+                adaptations = standard_adaptations(equal_distribution = equal,
                                                equal_interval = 30),
-                tax = TaxConfig(kind = TaxKind.NONE))
+                tax = NoTax())
             return run_simulation(cfg).total[end]
         end
 
@@ -683,7 +683,7 @@ using EconoSimCore
             transactions = YardSaleTransactions(enabled = true,
                                              transactions_per_step = 200,
                                              transfer_rate = 0.2),
-            tax = TaxConfig(kind = TaxKind.NONE))
+            tax = NoTax())
         result = run_simulation(cfg)
         @test all(isfinite, result.total)
         @test all(>(0.0), result.total)
@@ -712,7 +712,7 @@ using EconoSimCore
                     enabled = true,
                     suppliers = 1, consumers_per_supplier = consumers,
                     demand = demand, price = money(price)),
-                tax = TaxConfig(kind = TaxKind.NONE))
+                tax = NoTax())
             state = SimState(n)
             results = ResultBuffers(30)
             run_simulation!(cfg, state, results)

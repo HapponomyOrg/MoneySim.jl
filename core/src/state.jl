@@ -234,14 +234,15 @@ function reset_state!(state::SimState, cfg::SimConfig)
     fill!(state.last_adjustment, 0)
     fill!(state.sumsy_gi_steps, 0)
     fill!(state.sumsy_gi_booked, MONEY_ZERO)
-    if isempty(cfg.tax.notional)
+    notional = cfg.initial_income
+    if isempty(notional)
         fill!(state.notional, MONEY_ZERO)
         state.notional_active = false
     else
-        for i in 1:min(n, length(cfg.tax.notional))
-            state.notional[i] = cfg.tax.notional[i]
+        for i in 1:min(n, length(notional))
+            state.notional[i] = notional[i]
         end
-        for i in (length(cfg.tax.notional) + 1):n
+        for i in (length(notional) + 1):n
             state.notional[i] = MONEY_ZERO
         end
         state.notional_active = true

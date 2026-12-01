@@ -93,46 +93,87 @@ function equal_money_distribution!(state::SimState, money::AbstractMoneyModel,
 end
 
 """
-    adaptations_step!(state, cfg, money, period)
+    _adaptation_due(one_time, interval, period)
+
+One-time actions run at period 1; periodic actions every `interval` steps.
 """
-function adaptations_step!(state::SimState, cfg::AdaptationConfig,
+@inline function _adaptation_due(one_time::Bool, interval::Int, period::Int)
+    one_time && return period == 1
+    return interval > 0 && mod(period, interval) == 0
+end
+
+"""
+    apply_adaptation!(state, action, money, period)
+
+Apply one action when it is due. Add an action by defining a method.
+"""
+function apply_adaptation!(state::SimState, action::InjectTotal,
                            money::AbstractMoneyModel, period::Int)
-    if cfg.inject_mode !== AdaptationMode.NONE &&
-       (!cfg.inject_one_time || period == 1)
-        due = cfg.inject_one_time ? period == 1 :
-              (cfg.inject_interval > 0 && mod(period, cfg.inject_interval) == 0)
-        if due
-            if cfg.inject_mode === AdaptationMode.PER_ACTOR
-                _per_actor_inject!(state, cfg.inject_amount)
-            else
-                _sweep_inject!(state, cfg.inject_amount)
-            end
-        end
-    end
+    _adaptation_due(action.one_time, action.interval, period) &&
+        _sweep_inject!(state, action.amount)
+    return nothing
+end
 
-    if cfg.destroy_mode !== AdaptationMode.NONE &&
-       (!cfg.destroy_one_time || period == 1)
-        due = cfg.destroy_one_time ? period == 1 :
-              (cfg.destroy_interval > 0 && mod(period, cfg.destroy_interval) == 0)
-        if due
-            if cfg.destroy_mode === AdaptationMode.HALF_BALANCE
-                _half_balance_destroy!(state)
-            elseif cfg.destroy_mode === AdaptationMode.PER_ACTOR
-                _per_actor_destroy!(state, cfg.destroy_amount)
-            else
-                _sweep_destroy!(state, cfg.destroy_amount)
-            end
-        end
-    end
+function apply_adaptation!(state::SimState, action::InjectPerActor,
+                           money::AbstractMoneyModel, period::Int)
+    _adaptation_due(action.one_time, action.interval, period) &&
+        _per_actor_inject!(state, action.amount)
+    return nothing
+end
 
-    if cfg.equal_distribution
-        interval = cfg.equal_interval > 0 ? cfg.equal_interval :
-                   money_interval(money)
-        if interval > 0 && mod(period, interval) == 0
-            equal_money_distribution!(state, money, period)
-        end
+function apply_adaptation!(state::SimState, action::DestroyTotal,
+                           money::AbstractMoneyModel, period::Int)
+    _adaptation_due(action.one_time, action.interval, period) &&
+        _sweep_destroy!(state, action.amount)
+    return nothing
+end
+
+function apply_adaptation!(state::SimState, action::DestroyPerActor,
+                           money::AbstractMoneyModel, period::Int)
+    _adaptation_due(action.one_time, action.interval, period) &&
+        _per_actor_destroy!(state, action.amount)
+    return nothing
+end
+
+function apply_adaptation!(state::SimState, action::DestroyHalf,
+                           money::AbstractMoneyModel, period::Int)
+    _adaptation_due(action.one_time, 0, period) &&
+        _half_balance_destroy!(state)
+    return nothing
+end
+
+function apply_adaptation!(state::SimState, action::EqualDistribution,
+                           money::AbstractMoneyModel, period::Int)
+    interval = action.interval > 0 ? action.interval : money_interval(money)
+    if interval > 0 && mod(period, interval) == 0
+        equal_money_distribution!(state, money, period)
     end
     return nothing
 end
 
-export adaptations_step!, equal_money_distribution!
+"""
+    adaptations_step!(state, schedule, money, period)
+
+Apply the schedule's actions in order. Disabled actions are no-ops. The tuple
+is walked recursively so every action keeps its concrete type; a plain
+`for` loop over a heterogeneous tuple lowers to a dynamic call that WasmTarget
+cannot compile.
+"""
+function adaptations_step!(state::SimState, schedule::AdaptationSchedule,
+                           money::AbstractMoneyModel, period::Int)
+    _apply_actions!(state, schedule.actions, money, period)
+    return nothing
+end
+
+_apply_actions!(state::SimState, ::Tuple{}, money::AbstractMoneyModel,
+                period::Int) = nothing
+
+function _apply_actions!(state::SimState, actions::Tuple{A, Vararg},
+                         money::AbstractMoneyModel, period::Int) where {A}
+    action = first(actions)
+    action.enabled && apply_adaptation!(state, action, money, period)
+    _apply_actions!(state, Base.tail(actions), money, period)
+    return nothing
+end
+
+export adaptations_step!, apply_adaptation!, equal_money_distribution!

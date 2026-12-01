@@ -274,28 +274,28 @@ end
 function _paper2_core_adaptation(params, tiers, base_wealth)
     name = get(params, :adaptation, :none)
     name === :equal_distribution &&
-        return MC.AdaptationConfig(equal_distribution = true,
-                                   equal_interval = params.interval)
+        return MC.standard_adaptations(equal_distribution = true,
+                                       equal_interval = params.interval)
     name === :one_time_injection &&
-        return MC.AdaptationConfig(
-            inject_mode = MC.AdaptationMode.PER_ACTOR,
+        return MC.standard_adaptations(
+            inject_per_actor = true,
             inject_amount = base_wealth, inject_interval = 1,
             inject_one_time = true)
     name === :constant_injection &&
-        return MC.AdaptationConfig(
-            inject_mode = MC.AdaptationMode.PER_ACTOR,
+        return MC.standard_adaptations(
+            inject_per_actor = true,
             inject_amount = EC.money(params.gi / 2),
             inject_interval = params.interval)
     name === :one_time_destruction &&
-        return MC.AdaptationConfig(
-            destroy_mode = MC.AdaptationMode.HALF_BALANCE,
+        return MC.standard_adaptations(
+            destroy_half = true,
             destroy_one_time = true)
     name === :constant_destruction &&
-        return MC.AdaptationConfig(
-            destroy_mode = MC.AdaptationMode.PER_ACTOR,
+        return MC.standard_adaptations(
+            destroy_per_actor = true,
             destroy_amount = EC.money(params.gi / 2),
             destroy_interval = params.interval)
-    return MC.AdaptationConfig()
+    return MC.AdaptationSchedule()
 end
 
 function _paper2_core_sumsy(params)
@@ -341,7 +341,7 @@ function _paper2_core_sumsy(params)
             transfer_rate = 0.2,
         ),
         adaptations = _paper2_core_adaptation(params, demurrage, base_wealth),
-        tax = MC.TaxConfig(kind = MC.TaxKind.NONE),
+        tax = MC.NoTax(),
     )
     result = MC.run_simulation(cfg)
     return Paper2Result(result.total[end], maximum(result.total),
@@ -401,7 +401,7 @@ function _paper2_core_consumer(params, case)
             demand = Int(case.fulfilled_demand),
             price = EC.money(case.net_profit),
         ),
-        tax = MC.TaxConfig(kind = MC.TaxKind.NONE),
+        tax = MC.NoTax(),
     )
     state = MC.SimState(n)
     results = MC.ResultBuffers(1)
@@ -516,20 +516,17 @@ function _paper3_core_config(scenario, actors, years; seed = 42)
 
     tax = if params.taxes === :income
         brackets = vcat(country.government.tax_brackets, [typemax(EC.Money)])
-        MC.TaxConfig(
-            kind = MC.TaxKind.INCOME,
+        MC.IncomeTax(
             interval = tax_interval,
             brackets = brackets,
             bracket_rates = copy(country.government.tax_rates),
             target_revenue = target * actors,
             scale_to_target = params.scale_tax,
-            notional = MC.unequal_income(country, actors; period = tax_interval),
             allow_negative = true,
         )
     elseif params.taxes === :demurrage
         rate = Float64(net_expenses.value) / Float64(per_capita.value)
-        MC.TaxConfig(
-            kind = MC.TaxKind.DEMURRAGE,
+        MC.DemurrageTax(
             interval = tax_interval,
             brackets = [typemax(EC.Money)],
             bracket_rates = [EC.ppm(rate)],
@@ -540,17 +537,23 @@ function _paper3_core_config(scenario, actors, years; seed = 42)
     elseif params.taxes === :gdp_flat
         rate = Float64(country.government.income.value) /
                Float64(country.government.gdp.value)
-        MC.TaxConfig(
-            kind = MC.TaxKind.INCOME,
+        MC.IncomeTax(
             interval = MONTH,
             brackets = [typemax(EC.Money)],
             bracket_rates = [EC.ppm(rate)],
             scale_to_target = false,
-            notional = MC.unequal_income(country, actors; period = MONTH),
             allow_negative = true,
         )
     else
-        MC.TaxConfig(kind = MC.TaxKind.NONE)
+        MC.NoTax()
+    end
+
+    initial_income = if params.taxes === :income
+        MC.unequal_income(country, actors; period = tax_interval)
+    elseif params.taxes === :gdp_flat
+        MC.unequal_income(country, actors; period = MONTH)
+    else
+        EC.Money[]
     end
 
     vat_rate = Float64(country.government.vat_income.value) /
@@ -595,6 +598,7 @@ function _paper3_core_config(scenario, actors, years; seed = 42)
             allow_negative = true,
         ),
         tax = tax,
+        initial_income = initial_income,
         population = MC.PopulationConfig(count = actors),
         government = government,
         gdp = gdp,
