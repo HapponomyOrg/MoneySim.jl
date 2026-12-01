@@ -14,27 +14,28 @@ end
 @inline _age_slot(state::SimState, i::Int) = Int(state.age_type[i]) + 1
 
 """
-    settle_sumsy!(state, i, period, cfg)
+    settle_sumsy!(state, i, period, money)
 
 Settle the granules that have elapsed for actor `i`. SuMSy balances settle
 before every touch, so a trade sees the current balance regardless of the
-settlement granularity.
+settlement granularity. Models without SuMSy accounts are a no-op.
 """
-function settle_sumsy!(state::SimState, i::Int, period::Int, cfg::MoneyConfig)
-    cfg.model === MoneyModel.SUMSY || return nothing
+settle_sumsy!(state::SimState, i::Int, period::Int, ::AbstractMoneyModel) = nothing
+
+function settle_sumsy!(state::SimState, i::Int, period::Int, model::SuMSyMoney)
     (1 <= i <= state.n) || return nothing
     is_alive(state, i) || return nothing
 
-    guaranteed_income = _typed_value(cfg.typed_guaranteed_income,
-                                     _age_slot(state, i), cfg.guaranteed_income)
-    demurrage_free = _typed_value(cfg.typed_demurrage_free,
-                                  _age_slot(state, i), cfg.demurrage_free)
+    guaranteed_income = _typed_value(model.typed_guaranteed_income,
+                                     _age_slot(state, i), model.guaranteed_income)
+    demurrage_free = _typed_value(model.typed_demurrage_free,
+                                  _age_slot(state, i), model.demurrage_free)
 
     gi, demurrage, accrual, last_adjustment = accrue_sumsy(
         state.wealth[i], SuMSyAccrual(state.sumsy_gi_steps[i],
                                       state.sumsy_gi_booked[i]),
-        state.last_adjustment[i], period, cfg.granularity, cfg.interval,
-        guaranteed_income, state.gi_eligible[i] == UInt8(1), cfg.demurrage,
+        state.last_adjustment[i], period, model.granularity, model.interval,
+        guaranteed_income, state.gi_eligible[i] == UInt8(1), model.demurrage,
         demurrage_free, false)
 
     state.wealth[i] += gi - demurrage
@@ -45,41 +46,42 @@ function settle_sumsy!(state::SimState, i::Int, period::Int, cfg::MoneyConfig)
 end
 
 """
-    pending_sumsy_assets(state, i, period, cfg) -> Money
+    pending_sumsy_assets(state, i, period, money) -> Money
 
 The balance an actor would have after settling the accrued granules, without
-mutating the state.
+mutating the state. For other money models this is just the balance.
 """
-function pending_sumsy_assets(state::SimState, i::Int, period::Int,
-                              cfg::MoneyConfig)::Money
-    cfg.model === MoneyModel.SUMSY || return state.wealth[i]
+pending_sumsy_assets(state::SimState, i::Int, ::Int,
+                     ::AbstractMoneyModel)::Money = state.wealth[i]
 
-    guaranteed_income = _typed_value(cfg.typed_guaranteed_income,
-                                     _age_slot(state, i), cfg.guaranteed_income)
-    demurrage_free = _typed_value(cfg.typed_demurrage_free,
-                                  _age_slot(state, i), cfg.demurrage_free)
+function pending_sumsy_assets(state::SimState, i::Int, period::Int,
+                              model::SuMSyMoney)::Money
+    guaranteed_income = _typed_value(model.typed_guaranteed_income,
+                                     _age_slot(state, i), model.guaranteed_income)
+    demurrage_free = _typed_value(model.typed_demurrage_free,
+                                  _age_slot(state, i), model.demurrage_free)
 
     gi, demurrage, _, _ = accrue_sumsy(
         state.wealth[i], SuMSyAccrual(state.sumsy_gi_steps[i],
                                       state.sumsy_gi_booked[i]),
-        state.last_adjustment[i], period, cfg.granularity, cfg.interval,
-        guaranteed_income, state.gi_eligible[i] == UInt8(1), cfg.demurrage,
+        state.last_adjustment[i], period, model.granularity, model.interval,
+        guaranteed_income, state.gi_eligible[i] == UInt8(1), model.demurrage,
         demurrage_free, false)
     return state.wealth[i] + gi - demurrage
 end
 
 """
-    sumsy_step!(state, cfg, period)
+    sumsy_step!(state, model, period)
 
 Settle guaranteed income and demurrage for every actor. Runs every step; the
-configured `granularity` decides how many steps each settlement covers.
+model's `granularity` decides how many steps each settlement covers.
 """
-function sumsy_step!(state::SimState, cfg::MoneyConfig, period::Int)
-    (cfg.interval > 0 && cfg.granularity > 0) || return nothing
+function sumsy_step!(state::SimState, model::SuMSyMoney, period::Int)
+    (model.interval > 0 && model.granularity > 0) || return nothing
 
     for i in eachindex(state.wealth)
         is_alive(state, i) || continue
-        settle_sumsy!(state, i, period, cfg)
+        settle_sumsy!(state, i, period, model)
     end
     return nothing
 end
@@ -90,13 +92,13 @@ end
 Homogeneous interest model: with no designated bank, every balance grows by the
 interest rate each interval.
 """
-function debt_step!(state::SimState, cfg::MoneyConfig, period::Int)
-    (cfg.interval > 0 && mod(period, cfg.interval) == 0) || return nothing
-    cfg.interest_rate == 0 && return nothing
+function debt_step!(state::SimState, model::DebtBasedMoney, period::Int)
+    (model.interval > 0 && mod(period, model.interval) == 0) || return nothing
+    model.interest_rate == 0 && return nothing
 
     for i in eachindex(state.wealth)
         is_alive(state, i) || continue
-        state.wealth[i] += apply_rate(state.wealth[i], cfg.interest_rate)
+        state.wealth[i] += apply_rate(state.wealth[i], model.interest_rate)
     end
     return nothing
 end
@@ -136,15 +138,16 @@ end
 One post-Keynesian bank step: interest to the bank, principal repayment
 (money destruction), then new lending to the poorest actors (money creation).
 """
-function bank_step!(state::SimState, money::MoneyConfig, bank::BankConfig)
+function bank_step!(state::SimState, model::DebtBasedMoney)
+    bank = model.bank
     bank.enabled || return nothing
     index = bank.actor_index
     (1 <= index <= state.n && is_alive(state, index)) || return nothing
 
-    if money.interest_rate != 0
+    if model.interest_rate != 0
         for i in eachindex(state.wealth)
             (is_alive(state, i) && i != index && state.debt[i] > MONEY_ZERO) || continue
-            interest = min(apply_rate(state.debt[i], money.interest_rate),
+            interest = min(apply_rate(state.debt[i], model.interest_rate),
                            max(state.wealth[i], MONEY_ZERO))
             if interest > MONEY_ZERO
                 state.wealth[i] -= interest
@@ -271,8 +274,9 @@ loans are created from the remaining pool. `random_mode` draws the growth rate
 or loan rate and the maturity per cycle, matching `simulate_random_g` and
 `simulate_random_LR`.
 """
-function loan_circuit_step!(state::SimState, money::MoneyConfig,
-                            loan::LoanCircuitConfig, period::Int, rng::Rng)
+function loan_circuit_step!(state::SimState, model::LoanCircuitMoney,
+                            period::Int, rng::Rng)
+    loan = model.loan
     loan.enabled || return nothing
 
     if loan.mode == 0
@@ -284,7 +288,7 @@ function loan_circuit_step!(state::SimState, money::MoneyConfig,
             state.loan_initialized = true
         end
 
-        growth = money.interest_rate
+        growth = model.interest_rate
         profit = loan.profit_rate
         if loan.random_mode === LoanRandomMode.GROWTH
             growth = rand_between(rng, loan.min_value, loan.max_value)
@@ -320,7 +324,7 @@ function loan_circuit_step!(state::SimState, money::MoneyConfig,
 
     # Loan-rate mode: aggregate pool + amortisation book.
     old_pool = total_wealth(state)
-    loan_rate = money.interest_rate
+    loan_rate = model.interest_rate
     if loan.random_mode === LoanRandomMode.LOAN_RATE
         loan_rate = rand_between(rng, loan.min_value, loan.max_value)
     end
@@ -396,25 +400,27 @@ function loan_circuit_step!(state::SimState, money::MoneyConfig,
 end
 
 """
-    step_money!(state, cfg, bank, loan, period, rng)
+    step_money!(state, model, period, rng)
 
-Dispatch to the configured money model.
+Dispatch to the money model's step. A new model only needs a struct and a
+`step_money!` method; no engine code changes.
 """
-function step_money!(state::SimState, cfg::MoneyConfig, bank::BankConfig,
-                     loan::LoanCircuitConfig, period::Int, rng::Rng)
-    if cfg.model === MoneyModel.SUMSY
-        sumsy_step!(state, cfg, period)
-    elseif cfg.model === MoneyModel.DEBT_BASED
-        if bank.enabled
-            bank_step!(state, cfg, bank)
-        else
-            debt_step!(state, cfg, period)
-        end
-    elseif cfg.model === MoneyModel.LOAN_CIRCUIT
-        loan_circuit_step!(state, cfg, loan, period, rng)
+step_money!(state::SimState, ::FixedMoney, period::Int, rng::Rng) = nothing
+step_money!(state::SimState, model::SuMSyMoney, period::Int, rng::Rng) =
+    sumsy_step!(state, model, period)
+
+function step_money!(state::SimState, model::DebtBasedMoney, period::Int,
+                     rng::Rng)
+    if model.bank.enabled
+        bank_step!(state, model)
+    else
+        debt_step!(state, model, period)
     end
     return nothing
 end
+
+step_money!(state::SimState, model::LoanCircuitMoney, period::Int, rng::Rng) =
+    loan_circuit_step!(state, model, period, rng)
 
 export sumsy_step!, debt_step!, bank_step!, loan_circuit_step!, step_money!
 export settle_sumsy!, pending_sumsy_assets, register_income!

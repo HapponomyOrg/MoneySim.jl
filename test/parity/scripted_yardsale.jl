@@ -75,9 +75,9 @@ end
     core_rng = EC.Rng([0, 1, 0])
     moved = MC.yardsale_transfer!(
         state,
-        MC.TransactionConfig(enabled = true, transactions_per_step = 1,
+        MC.YardSaleTransactions(enabled = true, transactions_per_step = 1,
                              transfer_rate = 0.2, wealth_advantage = 0.0),
-        MC.MoneyConfig(model = MC.MoneyModel.FIXED, interval = 1),
+        MC.FixedMoney(),
         core_rng, 150.0, 1)
 
     @test EC.currency(moved) == 20.0

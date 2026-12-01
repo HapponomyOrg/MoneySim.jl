@@ -53,8 +53,8 @@ function run_simulation!(cfg::SimConfig, state::SimState, results::ResultBuffers
         state.loan_growth = 0.0
         state.loan_profit = 0.0
         population_step!(state, cfg.population, period, rng)
-        step_money!(state, cfg.money, cfg.bank, cfg.loan_circuit, period, rng)
-        if cfg.money.model === MoneyModel.LOAN_CIRCUIT && state.loan_collapsed
+        step_money!(state, cfg.money, period, rng)
+        if money_collapsed(cfg.money, state)
             break
         end
 

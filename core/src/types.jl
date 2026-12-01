@@ -3,20 +3,6 @@
 # Values are named and grouped by concern. No bare integer codes are used at
 # call sites; enums live in small modules so they are always qualified.
 
-module MoneyModel
-    const Kind = Int32
-    const FIXED = Int32(0)
-    const SUMSY = Int32(1)
-    const DEBT_BASED = Int32(2)
-    const LOAN_CIRCUIT = Int32(3)
-end
-
-module TransactionModel
-    const Kind = Int32
-    const YARD_SALE = Int32(0)
-    const CONSUMER_SUPPLIER = Int32(1)
-end
-
 module AdaptationMode
     const Kind = Int32
     const NONE = Int32(0)
@@ -56,54 +42,74 @@ module WealthDistribution
 end
 
 """
-    MoneyConfig
+    AbstractMoneyModel
 
-The money model and its parameters. `interval` is the SuMSy period: guaranteed
-income and demurrage rates are expressed per interval. `granularity` is the
-number of steps between SuMSy settlements, from 1 (every step) to `interval`
-(the default); each settlement applies `granularity / interval` of the period's
-rates.
+Base type for monetary models. A model is a struct with its own parameters plus
+a `step_money!(state, model, period, rng)` method. The engine never branches on
+a model code, so adding a model does not touch core types.
 """
-struct MoneyConfig
-    model::MoneyModel.Kind
+abstract type AbstractMoneyModel end
+
+"""Base type for transaction models (`transactions_step!`)."""
+abstract type AbstractTransactionModel end
+
+"""Balances stay as they are (paper 3's fixed-money scenarios)."""
+struct FixedMoney <: AbstractMoneyModel end
+
+"""
+    SuMSyMoney
+
+Guaranteed income creates money, demurrage destroys it. `interval` is the SuMSy
+period; `granularity` is the number of steps between settlements, from 1 (every
+step) to `interval` (the default).
+"""
+struct SuMSyMoney <: AbstractMoneyModel
     guaranteed_income::Money
     demurrage::DemTiers
     demurrage_free::Money
     interval::Int
     granularity::Int
-    interest_rate::Int64
     typed_guaranteed_income::Vector{Money}
     typed_demurrage_free::Vector{Money}
 end
 
-function MoneyConfig(; model::MoneyModel.Kind = MoneyModel.SUMSY,
-                     guaranteed_income::Money = MONEY_ZERO,
-                     demurrage::DemTiers = NO_DEM_TIERS,
-                     demurrage_free::Money = MONEY_ZERO,
-                     interval::Integer = 1,
-                     granularity::Union{Nothing, Integer} = nothing,
-                     interest_rate::Integer = 0,
-                     typed_guaranteed_income::Vector{Money} = Money[],
-                     typed_demurrage_free::Vector{Money} = Money[])
+function SuMSyMoney(; guaranteed_income::Money = MONEY_ZERO,
+                    demurrage::DemTiers = NO_DEM_TIERS,
+                    demurrage_free::Money = MONEY_ZERO,
+                    interval::Integer = 1,
+                    granularity::Union{Nothing, Integer} = nothing,
+                    typed_guaranteed_income::Vector{Money} = Money[],
+                    typed_demurrage_free::Vector{Money} = Money[])
     step = granularity === nothing ? Int(interval) : Int(granularity)
-    return MoneyConfig(model, guaranteed_income, demurrage, demurrage_free,
-                       Int(interval), step, Int64(interest_rate),
-                       typed_guaranteed_income, typed_demurrage_free)
+    return SuMSyMoney(guaranteed_income, demurrage, demurrage_free,
+                      Int(interval), step, typed_guaranteed_income,
+                      typed_demurrage_free)
 end
 
-"""
-    TransactionConfig
-
-Yard-sale transaction settings. `transfer_rate` is in ppm.
-"""
-struct TransactionConfig
+"""Plain yard sale: random pairs transfer a share of the poorer balance."""
+struct YardSaleTransactions <: AbstractTransactionModel
     enabled::Bool
     transactions_per_step::Int
     transfer_rate::Int64
     minimal_transfer::Money
     wealth_advantage::Float64
     allow_negative::Bool
-    model::TransactionModel.Kind
+end
+
+function YardSaleTransactions(; enabled::Bool = false,
+                              transactions_per_step::Integer = 0,
+                              transfer_rate::Real = 0.2,
+                              minimal_transfer::Money = MONEY_ZERO,
+                              wealth_advantage::Real = 0.0,
+                              allow_negative::Bool = false)
+    return YardSaleTransactions(enabled, Int(transactions_per_step),
+                                ppm(transfer_rate), minimal_transfer,
+                                Float64(wealth_advantage), allow_negative)
+end
+
+"""Consumers pay a fixed `demand x price` to their supplier each step (paper 2)."""
+struct ConsumerSupplierTransactions <: AbstractTransactionModel
+    enabled::Bool
     suppliers::Int
     consumers_per_supplier::Int
     demand::Int
@@ -111,23 +117,15 @@ struct TransactionConfig
     suppliers_gi_eligible::Bool
 end
 
-function TransactionConfig(; enabled::Bool = false,
-                           transactions_per_step::Integer = 0,
-                           transfer_rate::Real = 0.2,
-                           minimal_transfer::Money = MONEY_ZERO,
-                           wealth_advantage::Real = 0.0,
-                           allow_negative::Bool = false,
-                           model::TransactionModel.Kind = TransactionModel.YARD_SALE,
-                           suppliers::Integer = 0,
-                           consumers_per_supplier::Integer = 0,
-                           demand::Integer = 0,
-                           price::Money = MONEY_ZERO,
-                           suppliers_gi_eligible::Bool = false)
-    return TransactionConfig(enabled, Int(transactions_per_step),
-                             ppm(transfer_rate), minimal_transfer,
-                             Float64(wealth_advantage), allow_negative,
-                             model, Int(suppliers), Int(consumers_per_supplier),
-                             Int(demand), price, suppliers_gi_eligible)
+function ConsumerSupplierTransactions(; enabled::Bool = false,
+                                      suppliers::Integer = 0,
+                                      consumers_per_supplier::Integer = 0,
+                                      demand::Integer = 0,
+                                      price::Money = MONEY_ZERO,
+                                      suppliers_gi_eligible::Bool = false)
+    return ConsumerSupplierTransactions(enabled, Int(suppliers),
+                                        Int(consumers_per_supplier), Int(demand),
+                                        price, suppliers_gi_eligible)
 end
 
 """
@@ -337,6 +335,55 @@ function LoanCircuitConfig(; enabled::Bool = false,
 end
 
 """
+    DebtBasedMoney
+
+Homogeneous debt-based money: every balance grows at `interest_rate` every
+`interval` steps. With `bank.enabled`, a designated bank actor collects the
+interest, receives principal repayment, and lends new money instead.
+"""
+struct DebtBasedMoney <: AbstractMoneyModel
+    interest_rate::Int64
+    interval::Int
+    bank::BankConfig
+end
+
+DebtBasedMoney(; interest_rate::Real = 0.0, interval::Integer = 1,
+               bank::BankConfig = BankConfig()) =
+    DebtBasedMoney(ppm(interest_rate), Int(interval), bank)
+
+"""Paper-1 post-Keynesian loan circuit over the aggregate pool."""
+struct LoanCircuitMoney <: AbstractMoneyModel
+    interest_rate::Int64
+    loan::LoanCircuitConfig
+end
+
+LoanCircuitMoney(; interest_rate::Real = 0.0,
+                 loan::LoanCircuitConfig = LoanCircuitConfig()) =
+    LoanCircuitMoney(ppm(interest_rate), loan)
+
+# Model-agnostic hooks. Defaults turn "this model has no such concept" into a
+# no-op instead of a branch at every call site.
+money_interval(::AbstractMoneyModel) = 1
+money_interval(model::SuMSyMoney) = model.interval
+
+is_loan_circuit(::AbstractMoneyModel) = false
+is_loan_circuit(::LoanCircuitMoney) = true
+
+money_collapsed(::AbstractMoneyModel, state) = false
+money_collapsed(::LoanCircuitMoney, state) = state.loan_collapsed
+
+supplier_count(::AbstractTransactionModel) = 0
+supplier_count(model::ConsumerSupplierTransactions) = model.suppliers
+
+suppliers_gi_eligible(::AbstractTransactionModel) = false
+suppliers_gi_eligible(model::ConsumerSupplierTransactions) =
+    model.suppliers_gi_eligible
+
+transactions_enabled(::AbstractTransactionModel) = false
+transactions_enabled(model::YardSaleTransactions) = model.enabled
+transactions_enabled(model::ConsumerSupplierTransactions) = model.enabled
+
+"""
     WealthConfig
 
 Initial wealth distribution. For `CUSTOM`, `custom[i]` is actor `i`'s starting
@@ -397,43 +444,42 @@ end
 """
     SimConfig
 
-The full simulation configuration. `periods` counts simulation steps;
-`record_interval` controls how often aggregates are recorded.
+The full simulation configuration. The money and transaction models are type
+parameters, so the engine is type-stable and new models need no core edits.
+`periods` counts simulation steps; `record_interval` controls how often
+aggregates are recorded.
 """
-struct SimConfig
+struct SimConfig{M <: AbstractMoneyModel, T <: AbstractTransactionModel}
     periods::Int
     seed::UInt64
     record_interval::Int
-    money::MoneyConfig
+    money::M
     wealth::WealthConfig
-    transactions::TransactionConfig
+    transactions::T
     tax::TaxConfig
     population::PopulationConfig
     government::GovernmentConfig
     gdp::GdpConfig
     adaptations::AdaptationConfig
-    bank::BankConfig
-    loan_circuit::LoanCircuitConfig
     vat::VatConfig
 end
 
 function SimConfig(; periods::Integer = 100,
                    seed::Integer = 42,
                    record_interval::Integer = 1,
-                   money::MoneyConfig = MoneyConfig(),
+                   money::M = FixedMoney(),
                    wealth::WealthConfig = WealthConfig(),
-                   transactions::TransactionConfig = TransactionConfig(),
+                   transactions::T = YardSaleTransactions(),
                    tax::TaxConfig = TaxConfig(),
                    population::PopulationConfig = PopulationConfig(),
                    government::GovernmentConfig = GovernmentConfig(),
                    gdp::GdpConfig = GdpConfig(),
                    adaptations::AdaptationConfig = AdaptationConfig(),
-                   bank::BankConfig = BankConfig(),
-                   loan_circuit::LoanCircuitConfig = LoanCircuitConfig(),
-                   vat::VatConfig = VatConfig())
-    return SimConfig(Int(periods), UInt64(seed), Int(record_interval), money,
-                     wealth, transactions, tax, population, government, gdp,
-                     adaptations, bank, loan_circuit, vat)
+                   vat::VatConfig = VatConfig()) where {M <: AbstractMoneyModel,
+                                                        T <: AbstractTransactionModel}
+    return SimConfig{typeof(money), typeof(transactions)}(
+        Int(periods), UInt64(seed), Int(record_interval), money, wealth,
+        transactions, tax, population, government, gdp, adaptations, vat)
 end
 
 const CONFIG_OK = Int32(0)
@@ -447,6 +493,25 @@ const CONFIG_BAD_TRANSFERS = Int32(7)
 const CONFIG_BAD_TAX_BRACKETS = Int32(8)
 const CONFIG_BAD_GRANULARITY = Int32(9)
 
+"""Model-specific validation. Defaults accept any model with no extra rules."""
+validate_money_model(::AbstractMoneyModel) = CONFIG_OK
+function validate_money_model(model::SuMSyMoney)
+    model.interval > 0 || return CONFIG_BAD_MONEY_INTERVAL
+    (1 <= model.granularity <= model.interval) || return CONFIG_BAD_GRANULARITY
+    return CONFIG_OK
+end
+function validate_money_model(model::DebtBasedMoney)
+    model.interval > 0 || return CONFIG_BAD_MONEY_INTERVAL
+    return CONFIG_OK
+end
+
+validate_transaction_model(::AbstractTransactionModel) = CONFIG_OK
+function validate_transaction_model(model::YardSaleTransactions)
+    (model.enabled && model.transactions_per_step < 0) &&
+        return CONFIG_BAD_TRANSFERS
+    return CONFIG_OK
+end
+
 """
     validate_config(cfg) -> Int32
 
@@ -457,18 +522,14 @@ function validate_config(cfg::SimConfig)::Int32
     cfg.record_interval > 0 || return CONFIG_BAD_RECORD_INTERVAL
     mod(cfg.periods, cfg.record_interval) == 0 || return CONFIG_BAD_RECORD_INTERVAL
     cfg.population.count > 0 || return CONFIG_BAD_POPULATION
-    cfg.money.interval > 0 || return CONFIG_BAD_MONEY_INTERVAL
-    if cfg.money.model === MoneyModel.SUMSY &&
-       (cfg.money.granularity < 1 || cfg.money.granularity > cfg.money.interval)
-        return CONFIG_BAD_GRANULARITY
-    end
+    code = validate_money_model(cfg.money)
+    code == CONFIG_OK || return code
+    code = validate_transaction_model(cfg.transactions)
+    code == CONFIG_OK || return code
     cfg.tax.interval >= 0 || return CONFIG_BAD_TAX_INTERVAL
     if cfg.wealth.distribution === WealthDistribution.CUSTOM &&
        length(cfg.wealth.custom) < cfg.population.count
         return CONFIG_BAD_WEALTH
-    end
-    if cfg.transactions.enabled && cfg.transactions.transactions_per_step < 0
-        return CONFIG_BAD_TRANSFERS
     end
     if cfg.tax.kind === TaxKind.INCOME || cfg.tax.kind === TaxKind.DEMURRAGE
         (isempty(cfg.tax.bracket_rates) ||
@@ -485,9 +546,15 @@ function validate_config(cfg::SimConfig)::Int32
     return CONFIG_OK
 end
 
-export MoneyModel, TransactionModel, AdaptationMode, LoanRandomMode
+export AbstractMoneyModel, AbstractTransactionModel
+export FixedMoney, SuMSyMoney, DebtBasedMoney, LoanCircuitMoney
+export YardSaleTransactions, ConsumerSupplierTransactions
+export money_interval, is_loan_circuit, money_collapsed
+export supplier_count, suppliers_gi_eligible, transactions_enabled
+export validate_money_model, validate_transaction_model
+export AdaptationMode, LoanRandomMode
 export TaxKind, TaxRecipient, WealthDistribution
-export MoneyConfig, TransactionConfig, TaxConfig, VatConfig, WealthConfig
+export TaxConfig, VatConfig, WealthConfig
 export PopulationConfig
 export GovernmentConfig, GdpConfig, AdaptationConfig, BankConfig, LoanCircuitConfig, SimConfig
 export CONFIG_OK, CONFIG_BAD_PERIODS, CONFIG_BAD_RECORD_INTERVAL

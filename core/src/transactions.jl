@@ -74,8 +74,8 @@ end
 Execute one yard-sale transfer. Returns the amount moved (zero if the draw was
 invalid or the transfer was blocked by the minimum balance).
 """
-function _yardsale_at!(state::SimState, cfg::TransactionConfig,
-                       money::MoneyConfig, rng::Rng,
+function _yardsale_at!(state::SimState, cfg::YardSaleTransactions,
+                       money::AbstractMoneyModel, rng::Rng,
                        average_wealth::Float64, period::Int,
                        i::Int, j::Int)
     # Settle SuMSy granules first, so the trade sees the current balances.
@@ -114,8 +114,8 @@ function _yardsale_at!(state::SimState, cfg::TransactionConfig,
     return moved
 end
 
-function yardsale_transfer!(state::SimState, cfg::TransactionConfig,
-                            money::MoneyConfig, rng::Rng,
+function yardsale_transfer!(state::SimState, cfg::YardSaleTransactions,
+                            money::AbstractMoneyModel, rng::Rng,
                             average_wealth::Float64, period::Int)
     threshold = _broke_threshold(cfg.transfer_rate)
     i = _rand_non_broke(state, rng, threshold)
@@ -133,8 +133,8 @@ One transfer drawn from a prebuilt non-broke list, mirroring MoneySim's
 and actors that fall below the broke threshold are dropped from `candidates`
 when no minimum transfer is configured.
 """
-function _atomic_yardsale!(state::SimState, cfg::TransactionConfig,
-                           money::MoneyConfig, rng::Rng,
+function _atomic_yardsale!(state::SimState, cfg::YardSaleTransactions,
+                           money::AbstractMoneyModel, rng::Rng,
                            average_wealth::Float64, period::Int,
                            candidates::Vector{Int}, threshold::Money)
     count = length(candidates)
@@ -171,8 +171,8 @@ end
 
 Run the configured number of yard-sale transfers for one simulation step.
 """
-function transactions_step!(state::SimState, cfg::TransactionConfig,
-                            money::MoneyConfig, rng::Rng, period::Int)
+function transactions_step!(state::SimState, cfg::YardSaleTransactions,
+                            money::AbstractMoneyModel, rng::Rng, period::Int)
     (cfg.enabled && cfg.transactions_per_step > 0) || return nothing
     average = mean_wealth(state)
     threshold = _broke_threshold(cfg.transfer_rate)
@@ -195,8 +195,8 @@ end
 
 Run yard-sale transfers until the period's volume target is met.
 """
-function gdp_transactions_step!(state::SimState, cfg::TransactionConfig,
-                                gdp::GdpConfig, money::MoneyConfig,
+function gdp_transactions_step!(state::SimState, cfg::YardSaleTransactions,
+                                gdp::GdpConfig, money::AbstractMoneyModel,
                                 rng::Rng, period::Int)
     n = alive_count(state)
     n > 0 || return nothing
@@ -230,9 +230,9 @@ end
 Paper-2 consumer–supplier model. Every consumer pays `demand × price` to its
 supplier, reducing demand until the payment is affordable.
 """
-function consumer_supplier_step!(state::SimState, cfg::TransactionConfig,
-                                 money::MoneyConfig, period::Int)
-    cfg.model === TransactionModel.CONSUMER_SUPPLIER || return nothing
+function consumer_supplier_step!(state::SimState,
+                                 cfg::ConsumerSupplierTransactions,
+                                 money::AbstractMoneyModel, period::Int)
     cfg.demand > 0 || return nothing
     cfg.price > MONEY_ZERO || return nothing
 
@@ -262,18 +262,20 @@ function consumer_supplier_step!(state::SimState, cfg::TransactionConfig,
     return nothing
 end
 
-function transactions_step!(state::SimState, cfg::TransactionConfig,
-                            gdp::GdpConfig, money::MoneyConfig, rng::Rng,
+function transactions_step!(state::SimState, model::AbstractTransactionModel,
+                            gdp::GdpConfig, money::AbstractMoneyModel, rng::Rng,
                             period::Int)
-    if cfg.model === TransactionModel.CONSUMER_SUPPLIER
-        cfg.enabled || return nothing
-        return consumer_supplier_step!(state, cfg, money, period)
-    end
-    if gdp.enabled
-        return gdp_transactions_step!(state, cfg, gdp, money, rng, period)
-    end
-    cfg.enabled || return nothing
-    return transactions_step!(state, cfg, money, rng, period)
+    gdp.enabled &&
+        return gdp_transactions_step!(state, model, gdp, money, rng, period)
+    return transactions_step!(state, model, money, rng, period)
+end
+
+function transactions_step!(state::SimState,
+                            model::ConsumerSupplierTransactions,
+                            gdp::GdpConfig, money::AbstractMoneyModel, rng::Rng,
+                            period::Int)
+    model.enabled || return nothing
+    return consumer_supplier_step!(state, model, money, period)
 end
 
 export BROKE_THRESHOLD, coinflip_prob, yardsale_transfer!, transactions_step!

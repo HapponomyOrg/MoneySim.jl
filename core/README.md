@@ -11,12 +11,12 @@ This is Phase 4a of the wasm-ready core plan. The canonical plan lives in
 
 | File | Contents |
 |---|---|
-| `src/types.jl` | `SimConfig`, `MoneyConfig`, `TransactionConfig`, `TaxConfig`, `VatConfig`, `WealthConfig`, `PopulationConfig`, `GovernmentConfig`, `GdpConfig`, `AdaptationConfig`, `BankConfig`, `LoanCircuitConfig` |
+| `src/types.jl` | `AbstractMoneyModel` / `AbstractTransactionModel` with the built-in model structs, plus `SimConfig`, `TaxConfig`, `VatConfig`, `WealthConfig`, `PopulationConfig`, `GovernmentConfig`, `GdpConfig`, `AdaptationConfig`, `BankConfig`, `LoanCircuitConfig` |
 | `src/state.jl` | `SimState` (structure-of-arrays), `ResultBuffers`, `SimResult` |
 | `src/metrics.jl` | Gini, mean/total/min/max, cumulative percentile shares, income Gini, tax scale, public debt, VAT, loan-circuit series |
 | `src/transactions.jl` | Yard-sale transactions, the GDP volume target, and the paper-2 consumer–supplier model |
 | `src/taxes.jl` | Wealth levy, progressive income tax and demurrage tax with legacy target scaling, VAT, all four recipient modes |
-| `src/money_models.jl` | Fixed money, SUMSY (GI + demurrage, settlement granularity, typed GI), homogeneous debt-based interest, post-Keynesian bank, paper-1 loan circuit (fixed and random growth/loan-rate modes) |
+| `src/money_models.jl` | `step_money!` dispatch for fixed money, SUMSY (GI + demurrage, settlement granularity, typed GI), homogeneous debt-based interest, post-Keynesian bank, and the paper-1 loan circuit |
 | `src/population.jl` | Fixed population, births/deaths/aging, typed GI eligibility, initial age shares |
 | `src/adaptations.jl` | Money injection and destruction (total, per-actor, one-time, half-balance) and equal distribution |
 | `src/countries.jl` | Typed country datasets, Belgium 2023, unequal-wealth and unequal-income distribution, `country_config` derivation |
@@ -30,7 +30,7 @@ julia --project=core -e 'using Pkg; Pkg.test()'
 
 ## Status
 
-- 135 native tests pass, including paper-1 closed-form checks, paper-2
+- 145 native tests pass, including paper-1 closed-form checks, paper-2
 equilibria/bounds/consumer–supplier balances, and paper-3 direction checks.
 - Full feature parity with the papers: demurrage tax, VAT, tiered demurrage,
   granular SUMSY settlement, consumer–supplier transactions, equal distribution,
@@ -51,7 +51,8 @@ equilibria/bounds/consumer–supplier balances, and paper-3 direction checks.
 
 ## Configuration style
 
-Config values are grouped by concern and use named values, for example:
+Config values are grouped by concern, and the money and transaction models are
+type parameters rather than integer codes:
 
 ```julia
 SimConfig(
@@ -60,16 +61,53 @@ SimConfig(
     population = PopulationConfig(count = 100),
     wealth = WealthConfig(distribution = WealthDistribution.EQUAL,
                           equal_amount = money(0)),
-    money = MoneyConfig(model = MoneyModel.SUMSY, interval = 30,
-                        guaranteed_income = money(2_000),
-                        demurrage = make_tiers(0.01)),
-    transactions = TransactionConfig(enabled = false),
+    money = SuMSyMoney(interval = 30,
+                       guaranteed_income = money(2_000),
+                       demurrage = make_tiers(0.01)),
+    transactions = YardSaleTransactions(enabled = false),
     tax = TaxConfig(kind = TaxKind.NONE))
 ```
 
-WasmTarget 0.5.3 cannot lower `@enum` equality, so the named values are
-`const Int32` constants in small modules. Call sites and the future schema are
-unaffected.
+`SimConfig{M, T}` is parametric over the two models, so `run_simulation` stays
+type-stable and the wasm build specializes each built-in combination.
+
+## Adding a money or transaction model
+
+No core type has to change. Define a struct, define the step, pass it in:
+
+```julia
+struct CentralBankMoney <: AbstractMoneyModel
+    policy_rate::Int64      # ppm
+    interval::Int
+end
+
+function MoneySimCore.step_money!(state::SimState, model::CentralBankMoney,
+                                  period::Int, rng::Rng)
+    mod(period, model.interval) == 0 || return nothing
+    # ... mutate state.wealth / state.debt ...
+    return nothing
+end
+
+cfg = SimConfig(money = CentralBankMoney(ppm(0.02), 12), ...)
+```
+
+Optional hooks, each with a no-op default, cover the concepts the engine asks
+about generically: `money_interval` (adaptation fallback), `is_loan_circuit`
+and `money_collapsed` (early stop), `settle_sumsy!` / `pending_sumsy_assets`
+(SuMSy-like settlement before trades), and `demurrage_free_for` (demurrage-tax
+base). A transaction model follows the same pattern with
+`transactions_step!`; `supplier_count` / `suppliers_gi_eligible` /
+`transactions_enabled` have defaults.
+
+The integer model codes in `sim.wasm` are the ABI's serialization detail: the
+boundary maps a code to one of the built-in model structs. A model defined
+natively needs no code, and a JS-side model needs an ABI entry that constructs
+it.
+
+The remaining named values (`TaxKind`, `TaxRecipient`, `AdaptationMode`,
+`LoanRandomMode`, `WealthDistribution`) are still `const Int32` modules because
+WasmTarget cannot lower `@enum` equality; they are candidates for the same
+treatment if tax or adaptation models need to become extensible too.
 
 ## Not here yet
 

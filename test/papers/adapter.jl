@@ -133,13 +133,6 @@ function _paper1_core(scenario)
     # scaled-Int64 core cannot represent the paper's m30 stable trajectory
     # (it reaches ~10^26 currency). Compare at a scaled M0 instead.
     m0 = 10_000
-    money = MC.MoneyConfig(
-        model = MC.MoneyModel.LOAN_CIRCUIT,
-        interval = 1,
-        guaranteed_income = EC.MONEY_ZERO,
-        demurrage = EC.NO_DEM_TIERS,
-        interest_rate = EC.ppm(rate),
-    )
     loan = MC.LoanCircuitConfig(
         enabled = true,
         mode = mode,
@@ -153,6 +146,7 @@ function _paper1_core(scenario)
         relative_profit = relative_profit,
         no_loss = no_loss,
     )
+    money = MC.LoanCircuitMoney(interest_rate = rate, loan = loan)
     cfg = MC.SimConfig(
         periods = cycles,
         seed = 42,
@@ -161,8 +155,7 @@ function _paper1_core(scenario)
         population = MC.PopulationConfig(count = actors),
         wealth = MC.WealthConfig(distribution = MC.WealthDistribution.EQUAL,
                                  equal_amount = EC.money(m0 / actors)),
-        transactions = MC.TransactionConfig(enabled = false),
-        loan_circuit = loan,
+        transactions = MC.YardSaleTransactions(enabled = false),
     )
     result = if scenario.kind === :random_g || scenario.kind === :random_lr
         # These paper runs intentionally exceed the scaled-Int64 range; the
@@ -334,8 +327,7 @@ function _paper2_core_sumsy(params)
         record_interval = Int(params.interval),
         population = MC.PopulationConfig(count = n, gi_eligible = gi),
         wealth = wealth,
-        money = MC.MoneyConfig(
-            model = MC.MoneyModel.SUMSY,
+        money = MC.SuMSyMoney(
             interval = Int(params.interval),
             guaranteed_income = EC.money(params.gi),
             demurrage = demurrage,
@@ -343,7 +335,7 @@ function _paper2_core_sumsy(params)
             granularity = get(params, :transactional, false) ? 1 :
                         Int(params.interval),
         ),
-        transactions = MC.TransactionConfig(
+        transactions = MC.YardSaleTransactions(
             enabled = params.transactions > 0,
             transactions_per_step = Int(params.transactions),
             transfer_rate = 0.2,
@@ -396,16 +388,14 @@ function _paper2_core_consumer(params, case)
         population = MC.PopulationConfig(count = n),
         wealth = MC.WealthConfig(distribution = MC.WealthDistribution.CUSTOM,
                                  custom = custom),
-        money = MC.MoneyConfig(
-            model = MC.MoneyModel.SUMSY,
+        money = MC.SuMSyMoney(
             interval = Int(params.interval),
             guaranteed_income = EC.money(params.gi),
             demurrage = demurrage,
             demurrage_free = demurrage_free,
         ),
-        transactions = MC.TransactionConfig(
+        transactions = MC.ConsumerSupplierTransactions(
             enabled = true,
-            model = MC.TransactionModel.CONSUMER_SUPPLIER,
             suppliers = 1,
             consumers_per_supplier = Int(case.consumers),
             demand = Int(case.fulfilled_demand),
@@ -509,13 +499,12 @@ function _paper3_core_config(scenario, actors, years; seed = 42)
         # rounded to four decimals before `make_tiers`.
         rate = round(Float64(country.sumsy.flat_gi.value) /
                      Float64(per_capita.value), digits = 4)
-        MC.MoneyConfig(model = MC.MoneyModel.SUMSY,
-                       interval = country.sumsy.interval,
-                       guaranteed_income = country.sumsy.flat_gi,
-                       demurrage = EC.make_tiers(rate),
-                       demurrage_free = country.sumsy.demurrage_free)
+        MC.SuMSyMoney(interval = country.sumsy.interval,
+                      guaranteed_income = country.sumsy.flat_gi,
+                      demurrage = EC.make_tiers(rate),
+                      demurrage_free = country.sumsy.demurrage_free)
     else
-        MC.MoneyConfig(model = MC.MoneyModel.FIXED, interval = 1)
+        MC.FixedMoney()
     end
 
     tax_interval = params.tax_interval === :year ? 12 : 1
@@ -599,7 +588,7 @@ function _paper3_core_config(scenario, actors, years; seed = 42)
         record_interval = 12,
         money = money,
         wealth = wealth,
-        transactions = MC.TransactionConfig(
+        transactions = MC.YardSaleTransactions(
             enabled = false,
             transfer_rate = params.wealth_transfer,
             wealth_advantage = params.zeta,

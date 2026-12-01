@@ -264,17 +264,15 @@ function country_config(country::CountryData;
     # calibration to four decimals before building the tiers.
     demurrage_rate = round(Float64(country.sumsy.flat_gi.value) /
                            Float64(per_capita.value), digits = 4)
-    money = MoneyConfig(model = MoneyModel.SUMSY,
-                        guaranteed_income = country.sumsy.flat_gi,
-                        demurrage = make_tiers(demurrage_rate),
-                        demurrage_free = country.sumsy.demurrage_free,
-                        interval = country.sumsy.interval,
-                        interest_rate = 0)
+    money = SuMSyMoney(guaranteed_income = country.sumsy.flat_gi,
+                       demurrage = make_tiers(demurrage_rate),
+                       demurrage_free = country.sumsy.demurrage_free,
+                       interval = country.sumsy.interval)
 
-    transactions = TransactionConfig(enabled = false,
-                                     transactions_per_step = 0,
-                                     transfer_rate = 0.2,
-                                     wealth_advantage = wealth_advantage)
+    transactions = YardSaleTransactions(enabled = false,
+                                        transactions_per_step = 0,
+                                        transfer_rate = 0.2,
+                                        wealth_advantage = wealth_advantage)
 
     tax = if tax_kind === TaxKind.INCOME
         rates = copy(country.government.tax_rates)
@@ -314,8 +312,8 @@ function country_config(country::CountryData;
                      money = money, wealth = wealth,
                      transactions = transactions, tax = tax,
                      population = PopulationConfig(count = count),
-                     government = government, gdp = gdp, adaptations = AdaptationConfig(),
-                     bank = BankConfig(), loan_circuit = LoanCircuitConfig())
+                     government = government, gdp = gdp,
+                     adaptations = AdaptationConfig())
 end
 
 export CountryPopulation, CountryInequality, CountryCivilian

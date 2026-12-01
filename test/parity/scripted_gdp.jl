@@ -79,11 +79,11 @@ Random.rand(rng::ScriptedLegacyRng, r::AbstractRange) = first(r)
     core_rng = EC.Rng(script)
     MC.gdp_transactions_step!(
         state,
-        MC.TransactionConfig(enabled = true, transfer_rate = 0.2,
+        MC.YardSaleTransactions(enabled = true, transfer_rate = 0.2,
                              wealth_advantage = 0.0),
         MC.GdpConfig(enabled = true, per_capita = EC.money(50),
                      growth_ppm = 0, interval = 1),
-        MC.MoneyConfig(model = MC.MoneyModel.FIXED, interval = 1),
+        MC.FixedMoney(),
         core_rng, 1)
 
     @test EC.currency(state.wealth[1]) == legacy_first

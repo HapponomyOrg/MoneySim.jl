@@ -161,12 +161,19 @@ function _age_type_from_shares(count::Int, shares::Vector{Int64})
     return types
 end
 
-function _assign_roles!(state::SimState, cfg::TransactionConfig)
+function _assign_roles!(state::SimState, ::AbstractTransactionModel)
     for i in 1:state.n
         state.actor_role[i] = UInt8(0)
         state.supplier_of[i] = 0
     end
-    cfg.model === TransactionModel.CONSUMER_SUPPLIER || return nothing
+    return nothing
+end
+
+function _assign_roles!(state::SimState, cfg::ConsumerSupplierTransactions)
+    for i in 1:state.n
+        state.actor_role[i] = UInt8(0)
+        state.supplier_of[i] = 0
+    end
     cfg.suppliers > 0 || return nothing
 
     suppliers = min(cfg.suppliers, state.n)
@@ -261,7 +268,7 @@ function reset_state!(state::SimState, cfg::SimConfig)
     empty!(state.loan_book_rate)
     empty!(state.loan_book_installment)
     state.bank_reserve = MONEY_ZERO
-    state.loan_circuit_active = cfg.money.model === MoneyModel.LOAN_CIRCUIT
+    state.loan_circuit_active = is_loan_circuit(cfg.money)
     state.loan_issued = MONEY_ZERO
     state.loan_growth = 0.0
     state.loan_profit = 0.0
@@ -273,9 +280,8 @@ function reset_state!(state::SimState, cfg::SimConfig)
     end
 
     _assign_roles!(state, cfg.transactions)
-    typed_suppliers = cfg.transactions.model === TransactionModel.CONSUMER_SUPPLIER &&
-                      !cfg.transactions.suppliers_gi_eligible &&
-                      cfg.transactions.suppliers > 0
+    typed_suppliers = !suppliers_gi_eligible(cfg.transactions) &&
+                      supplier_count(cfg.transactions) > 0
 
     if isempty(cfg.population.gi_eligible)
         for i in 1:n

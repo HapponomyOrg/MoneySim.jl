@@ -256,7 +256,7 @@ brackets and target scaling as the income tax. It is collected in slices and
 does not reduce the income base.
 """
 function tax_step_demurrage!(state::SimState, cfg::TaxConfig,
-                             money::MoneyConfig, period::Int;
+                             money::AbstractMoneyModel, period::Int;
                              rng = nothing)
     (cfg.interval > 0 && !isempty(cfg.bracket_rates)) || return MONEY_ZERO
 
@@ -315,9 +315,17 @@ function tax_step_demurrage!(state::SimState, cfg::TaxConfig,
     return collected
 end
 
-@inline function _demurrage_base(state::SimState, money::MoneyConfig, i::Int)
-    free = isempty(money.typed_demurrage_free) ? money.demurrage_free :
-        money.typed_demurrage_free[clamp(Int(state.age_type[i]) + 1, 1, 3)]
+@inline demurrage_free_for(::AbstractMoneyModel, state::SimState, i::Int) =
+    MONEY_ZERO
+
+@inline function demurrage_free_for(model::SuMSyMoney, state::SimState, i::Int)
+    return isempty(model.typed_demurrage_free) ? model.demurrage_free :
+        model.typed_demurrage_free[clamp(Int(state.age_type[i]) + 1, 1, 3)]
+end
+
+@inline function _demurrage_base(state::SimState, money::AbstractMoneyModel,
+                                 i::Int)
+    free = demurrage_free_for(money, state, i)
     return max(state.wealth[i] - free, MONEY_ZERO)
 end
 
@@ -363,7 +371,7 @@ end
 """
     tax_step!(state, cfg, money, period) -> Money
 """
-function tax_step!(state::SimState, cfg::TaxConfig, money::MoneyConfig,
+function tax_step!(state::SimState, cfg::TaxConfig, money::AbstractMoneyModel,
                    period::Int; rng = nothing)
     if cfg.kind === TaxKind.WEALTH
         return tax_step_wealth!(state, cfg, period; rng = rng)
@@ -377,7 +385,7 @@ function tax_step!(state::SimState, cfg::TaxConfig, money::MoneyConfig,
 end
 
 tax_step!(state::SimState, cfg::TaxConfig, period::Int; rng = nothing) =
-    tax_step!(state, cfg, MoneyConfig(), period; rng = rng)
+    tax_step!(state, cfg, FixedMoney(), period; rng = rng)
 
 """
     government_step!(state, government, tax, collected)

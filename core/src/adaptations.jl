@@ -73,7 +73,7 @@ end
 Set every alive actor's balance to the mean of the SuMSy-adjusted money stock.
 Any rounding remainder is destroyed, matching the legacy helper.
 """
-function equal_money_distribution!(state::SimState, money::MoneyConfig,
+function equal_money_distribution!(state::SimState, money::AbstractMoneyModel,
                                    period::Int)
     targets = alive_count(state)
     targets <= 0 && return nothing
@@ -96,7 +96,7 @@ end
     adaptations_step!(state, cfg, money, period)
 """
 function adaptations_step!(state::SimState, cfg::AdaptationConfig,
-                           money::MoneyConfig, period::Int)
+                           money::AbstractMoneyModel, period::Int)
     if cfg.inject_mode !== AdaptationMode.NONE &&
        (!cfg.inject_one_time || period == 1)
         due = cfg.inject_one_time ? period == 1 :
@@ -126,7 +126,8 @@ function adaptations_step!(state::SimState, cfg::AdaptationConfig,
     end
 
     if cfg.equal_distribution
-        interval = cfg.equal_interval > 0 ? cfg.equal_interval : money.interval
+        interval = cfg.equal_interval > 0 ? cfg.equal_interval :
+                   money_interval(money)
         if interval > 0 && mod(period, interval) == 0
             equal_money_distribution!(state, money, period)
         end
