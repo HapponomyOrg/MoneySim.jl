@@ -429,7 +429,7 @@ version = "1.7.0"
 
 [[deps.EconoSim]]
 deps = ["Agents", "Compat", "DataFrames", "DataStructures", "FixedPointDecimals", "Intervals", "Lazy", "PkgAuthentication", "Random", "Revise", "Todo", "UUIDs"]
-git-tree-sha1 = "849588b676fedd74bc3b24d643ddce508932ad73"
+git-tree-sha1 = "4b853e9cfea182819481f9c7a03fa21f3efb47a9"
 repo-rev = "main"
 repo-url = "https://github.com/HapponomyOrg/EconoSim.jl"
 uuid = "cc8cb6e0-4c11-4d04-b964-59e7aacda730"
