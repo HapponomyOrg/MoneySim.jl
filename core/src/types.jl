@@ -37,6 +37,16 @@ abstract type AbstractMoneyModel end
 """Base type for transaction models (`transactions_step!`)."""
 abstract type AbstractTransactionModel end
 
+# Policy axes. Each has a standard implementation in this file; a custom one is
+# a subtype plus the corresponding step hooks. The wasm ABI always constructs
+# the standard implementations, so these type parameters do not multiply the
+# compiled specializations.
+abstract type AbstractPopulation end
+abstract type AbstractGovernment end
+abstract type AbstractVat end
+abstract type AbstractGdpTarget end
+abstract type AbstractWealthDistribution end
+
 """Balances stay as they are (paper 3's fixed-money scenarios)."""
 struct FixedMoney <: AbstractMoneyModel end
 
@@ -220,7 +230,7 @@ end
 Optional government sector. When `deficit_spending` is on, a shortfall between
 `expenses` and the tax collected is created as money and added to public debt.
 """
-struct GovernmentConfig
+struct GovernmentConfig <: AbstractGovernment
     enabled::Bool
     expenses::Money
     deficit_spending::Bool
@@ -240,7 +250,7 @@ end
 GDP sets a per-step transaction-volume target. It is not money and is not
 booked as income. `growth_ppm` is a yearly rate, compounded monthly.
 """
-struct GdpConfig
+struct GdpConfig <: AbstractGdpTarget
     enabled::Bool
     per_capita::Money
     growth_ppm::Int64
@@ -373,7 +383,7 @@ function standard_adaptations(; inject_amount::Money = MONEY_ZERO,
     ))
 end
 
-struct VatConfig
+struct VatConfig <: AbstractVat
     enabled::Bool
     rate::Int64
     interval::Int
@@ -510,7 +520,7 @@ transactions_enabled(model::ConsumerSupplierTransactions) = model.enabled
 Initial wealth distribution. For `CUSTOM`, `custom[i]` is actor `i`'s starting
 wealth; missing entries are zero.
 """
-struct WealthConfig
+struct WealthConfig <: AbstractWealthDistribution
     distribution::WealthDistribution.Kind
     equal_amount::Money
     custom::Vector{Money}
@@ -528,7 +538,7 @@ end
 Fixed population for the minimal path. `gi_eligible` is empty for "everyone is
 eligible", otherwise a 1/0 vector of length `count`.
 """
-struct PopulationConfig
+struct PopulationConfig <: AbstractPopulation
     count::Int
     gi_eligible::Vector{UInt8}
     birth_rate::Int64
@@ -562,49 +572,72 @@ function PopulationConfig(; count::Integer = 100,
                             age_shares)
 end
 
+# Population hooks. A custom population model implements these and
+# `population_step!`.
+population_count(p::PopulationConfig) = p.count
+population_gi_eligible(p::PopulationConfig) = p.gi_eligible
+population_age_shares(p::PopulationConfig) = p.age_shares
+
+# GDP target hooks. A custom target implements these; `gdp_advance!` lives in
+# state.jl because it needs SimState.
+gdp_enabled(::AbstractGdpTarget) = false
+gdp_enabled(g::GdpConfig) = g.enabled
+gdp_initial_target(::AbstractGdpTarget, ::Int) = MONEY_ZERO
+gdp_initial_target(g::GdpConfig, count::Int) = g.per_capita * count
+
 """
     SimConfig
 
-The full simulation configuration. The money and transaction models are type
-parameters, so the engine is type-stable and new models need no core edits.
-`periods` counts simulation steps; `record_interval` controls how often
-aggregates are recorded.
+The full simulation configuration. Money, transactions, tax, adaptations and
+the policy axes are all type parameters, so the engine is type-stable and new
+implementations need no core edits. `periods` counts simulation steps;
+`record_interval` controls how often aggregates are recorded.
 """
 struct SimConfig{M <: AbstractMoneyModel, T <: AbstractTransactionModel,
-                  X <: AbstractTax, S <: AdaptationSchedule}
+                  X <: AbstractTax, S <: AdaptationSchedule,
+                  P <: AbstractPopulation, G <: AbstractGovernment,
+                  V <: AbstractVat, D <: AbstractGdpTarget,
+                  W <: AbstractWealthDistribution}
     periods::Int
     seed::UInt64
     record_interval::Int
     money::M
-    wealth::WealthConfig
+    wealth::W
     transactions::T
     tax::X
     initial_income::Vector{Money}
-    population::PopulationConfig
-    government::GovernmentConfig
-    gdp::GdpConfig
+    population::P
+    government::G
+    gdp::D
     adaptations::S
-    vat::VatConfig
+    vat::V
 end
 
 function SimConfig(; periods::Integer = 100,
                    seed::Integer = 42,
                    record_interval::Integer = 1,
                    money::M = FixedMoney(),
-                   wealth::WealthConfig = WealthConfig(),
+                   wealth::W = WealthConfig(),
                    transactions::T = YardSaleTransactions(),
                    tax::X = NoTax(),
                    initial_income::Vector{Money} = Money[],
-                   population::PopulationConfig = PopulationConfig(),
-                   government::GovernmentConfig = GovernmentConfig(),
-                   gdp::GdpConfig = GdpConfig(),
+                   population::P = PopulationConfig(),
+                   government::G = GovernmentConfig(),
+                   gdp::D = GdpConfig(),
                    adaptations::S = AdaptationSchedule(),
-                   vat::VatConfig = VatConfig()) where {M <: AbstractMoneyModel,
-                                                        T <: AbstractTransactionModel,
-                                                        X <: AbstractTax,
-                                                        S <: AdaptationSchedule}
+                   vat::V = VatConfig()) where {M <: AbstractMoneyModel,
+                                                T <: AbstractTransactionModel,
+                                                X <: AbstractTax,
+                                                S <: AdaptationSchedule,
+                                                P <: AbstractPopulation,
+                                                G <: AbstractGovernment,
+                                                V <: AbstractVat,
+                                                D <: AbstractGdpTarget,
+                                                W <: AbstractWealthDistribution}
     return SimConfig{typeof(money), typeof(transactions), typeof(tax),
-                     typeof(adaptations)}(
+                     typeof(adaptations), typeof(population),
+                     typeof(government), typeof(vat), typeof(gdp),
+                     typeof(wealth)}(
         Int(periods), UInt64(seed), Int(record_interval), money, wealth,
         transactions, tax, initial_income, population, government, gdp,
         adaptations, vat)
@@ -640,6 +673,28 @@ function validate_transaction_model(model::YardSaleTransactions)
     return CONFIG_OK
 end
 
+validate_population_model(::AbstractPopulation) = CONFIG_OK
+function validate_population_model(p::PopulationConfig)
+    p.count > 0 || return CONFIG_BAD_POPULATION
+    (!isempty(p.gi_eligible) && length(p.gi_eligible) != p.count) &&
+        return CONFIG_BAD_POPULATION
+    return CONFIG_OK
+end
+
+validate_wealth_model(::AbstractWealthDistribution, ::Int) = CONFIG_OK
+function validate_wealth_model(w::WealthConfig, count::Int)
+    if w.distribution === WealthDistribution.CUSTOM && length(w.custom) < count
+        return CONFIG_BAD_WEALTH
+    end
+    return CONFIG_OK
+end
+
+validate_vat_model(::AbstractVat) = CONFIG_OK
+function validate_vat_model(v::VatConfig)
+    (v.enabled && v.interval <= 0) && return CONFIG_BAD_TAX_INTERVAL
+    return CONFIG_OK
+end
+
 """
     validate_config(cfg) -> Int32
 
@@ -649,29 +704,25 @@ function validate_config(cfg::SimConfig)::Int32
     cfg.periods > 0 || return CONFIG_BAD_PERIODS
     cfg.record_interval > 0 || return CONFIG_BAD_RECORD_INTERVAL
     mod(cfg.periods, cfg.record_interval) == 0 || return CONFIG_BAD_RECORD_INTERVAL
-    cfg.population.count > 0 || return CONFIG_BAD_POPULATION
+    code = validate_population_model(cfg.population)
+    code == CONFIG_OK || return code
     code = validate_money_model(cfg.money)
     code == CONFIG_OK || return code
     code = validate_transaction_model(cfg.transactions)
     code == CONFIG_OK || return code
     code = validate_tax_model(cfg.tax)
     code == CONFIG_OK || return code
-    if cfg.wealth.distribution === WealthDistribution.CUSTOM &&
-       length(cfg.wealth.custom) < cfg.population.count
-        return CONFIG_BAD_WEALTH
-    end
-    if cfg.vat.enabled && cfg.vat.interval <= 0
-        return CONFIG_BAD_TAX_INTERVAL
-    end
-    if !isempty(cfg.population.gi_eligible) &&
-       length(cfg.population.gi_eligible) != cfg.population.count
-        return CONFIG_BAD_POPULATION
-    end
+    code = validate_wealth_model(cfg.wealth, population_count(cfg.population))
+    code == CONFIG_OK || return code
+    code = validate_vat_model(cfg.vat)
+    code == CONFIG_OK || return code
     return CONFIG_OK
 end
 
 export AbstractMoneyModel, AbstractTransactionModel, AbstractTax
 export AbstractAdaptation, AdaptationSchedule, standard_adaptations
+export AbstractPopulation, AbstractGovernment, AbstractVat
+export AbstractGdpTarget, AbstractWealthDistribution
 export InjectTotal, InjectPerActor, DestroyTotal, DestroyPerActor
 export DestroyHalf, EqualDistribution
 export FixedMoney, SuMSyMoney, DebtBasedMoney, LoanCircuitMoney
@@ -680,7 +731,10 @@ export NoTax, WealthTax, IncomeTax, DemurrageTax
 export money_interval, is_loan_circuit, money_collapsed
 export supplier_count, suppliers_gi_eligible, transactions_enabled
 export tax_interval, tax_recipient, tax_allow_negative
+export population_count, population_gi_eligible, population_age_shares
+export gdp_enabled, gdp_initial_target, gdp_advance!, apply_wealth!
 export validate_money_model, validate_transaction_model, validate_tax_model
+export validate_population_model, validate_wealth_model, validate_vat_model
 export LoanRandomMode
 export TaxRecipient, WealthDistribution
 export VatConfig, WealthConfig

@@ -196,7 +196,7 @@ end
 Run yard-sale transfers until the period's volume target is met.
 """
 function gdp_transactions_step!(state::SimState, cfg::YardSaleTransactions,
-                                gdp::GdpConfig, money::AbstractMoneyModel,
+                                gdp::AbstractGdpTarget, money::AbstractMoneyModel,
                                 rng::Rng, period::Int)
     n = alive_count(state)
     n > 0 || return nothing
@@ -216,13 +216,22 @@ function gdp_transactions_step!(state::SimState, cfg::YardSaleTransactions,
         guard -= 1
     end
 
-    if gdp.growth_ppm != 0
-        growth = Float64(gdp.growth_ppm) / (12.0 * Float64(RATE_SCALE))
-        state.gdp_target = Money(round(Int64, Float64(state.gdp_target.value) * (1.0 + growth)))
+    gdp_advance!(state, gdp)
+    return nothing
+end
+
+"""Standard GDP volume target: a per-capita target that grows every period."""
+function gdp_advance!(state::SimState, g::GdpConfig)
+    if g.growth_ppm != 0
+        growth = Float64(g.growth_ppm) / (12.0 * Float64(RATE_SCALE))
+        state.gdp_target = Money(round(Int64,
+            Float64(state.gdp_target.value) * (1.0 + growth)))
         state.gdp_factor *= 1.0 + growth
     end
     return nothing
 end
+
+gdp_advance!(state::SimState, ::AbstractGdpTarget) = nothing
 
 """
     consumer_supplier_step!(state, cfg, money, period)
@@ -263,17 +272,17 @@ function consumer_supplier_step!(state::SimState,
 end
 
 function transactions_step!(state::SimState, model::AbstractTransactionModel,
-                            gdp::GdpConfig, money::AbstractMoneyModel, rng::Rng,
-                            period::Int)
-    gdp.enabled &&
+                            gdp::AbstractGdpTarget, money::AbstractMoneyModel,
+                            rng::Rng, period::Int)
+    gdp_enabled(gdp) &&
         return gdp_transactions_step!(state, model, gdp, money, rng, period)
     return transactions_step!(state, model, money, rng, period)
 end
 
 function transactions_step!(state::SimState,
                             model::ConsumerSupplierTransactions,
-                            gdp::GdpConfig, money::AbstractMoneyModel, rng::Rng,
-                            period::Int)
+                            gdp::AbstractGdpTarget, money::AbstractMoneyModel,
+                            rng::Rng, period::Int)
     model.enabled || return nothing
     return consumer_supplier_step!(state, model, money, period)
 end

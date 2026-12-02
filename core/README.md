@@ -68,11 +68,11 @@ SimConfig(
     tax = TaxConfig(kind = TaxKind.NONE))
 ```
 
-`SimConfig{M, T, X, S}` is parametric over the money model, transaction model,
-tax scheme, and adaptation schedule, so `run_simulation` stays type-stable and
-the wasm build specializes each built-in combination. `initial_income` (the
-projected income used by VAT and the income assessment) is a top-level config
-field, not a tax parameter.
+`SimConfig{M, T, X, S, P, G, V, D, W}` is parametric over the money model,
+transaction model, tax scheme, adaptation schedule, population, government,
+VAT, GDP target, and initial-wealth distribution, so `run_simulation` stays
+type-stable. `initial_income` (the projected income used by VAT and the income
+assessment) is a top-level config field, not a tax parameter.
 
 ## Adding a money or transaction model
 
@@ -145,15 +145,52 @@ heterogeneous tuple lowers to a dynamic call, which WasmTarget cannot compile.
 The built-in `standard_adaptations(...)` keeps the wasm build on one schedule
 type.
 
+## Other policy axes
+
+The remaining policy axes follow the same pattern, with a standard
+implementation and hooks:
+
+| Axis | Abstract type | Standard type | Hooks |
+|---|---|---|---|
+| Population | `AbstractPopulation` | `PopulationConfig` | `population_step!`, `population_count`, `population_gi_eligible`, `population_age_shares`, `validate_population_model` |
+| Government | `AbstractGovernment` | `GovernmentConfig` | `government_step!` |
+| VAT | `AbstractVat` | `VatConfig` | `vat_step!`, `validate_vat_model` |
+| GDP target | `AbstractGdpTarget` | `GdpConfig` | `gdp_enabled`, `gdp_initial_target`, `gdp_advance!` |
+| Initial wealth | `AbstractWealthDistribution` | `WealthConfig` | `apply_wealth!`, `validate_wealth_model` |
+
+A custom implementation is a subtype plus the hooks it needs, for example:
+
+```julia
+struct WealthProportionalPopulation <: AbstractPopulation
+    count::Int
+end
+
+population_count(p::WealthProportionalPopulation) = p.count
+population_gi_eligible(::WealthProportionalPopulation) = UInt8[]
+population_age_shares(::WealthProportionalPopulation) = Int64[]
+
+function MoneySimCore.population_step!(state::SimState, p::WealthProportionalPopulation,
+                                       period::Int, rng::Rng)
+    # ...
+end
+
+cfg = SimConfig(population = WealthProportionalPopulation(100), ...)
+```
+
+Because the wasm ABI always constructs the standard implementations, these type
+parameters do not multiply the compiled specializations.
+
 The integer model, tax, and adaptation codes in `sim.wasm` are the ABI's
 serialization detail: the boundary maps a code to one of the built-in structs.
-A model, tax, or action defined natively needs no code, and a JS-side one needs
-an ABI entry that constructs it.
+An implementation defined natively needs no code, and a JS-side one needs an
+ABI entry that constructs it.
 
-The remaining named values (`TaxRecipient`, `WealthDistribution`,
-`LoanRandomMode`) are still `const Int32` modules because WasmTarget cannot
-lower `@enum` equality; they are candidates for the same treatment if those
-become extensible too.
+`TaxRecipient` and `LoanRandomMode` remain codes inside the standard schemes.
+They are parameters of those schemes rather than engine-level model axes: a
+custom tax implements its own distribution, and a custom money model defines its
+own randomness. `WealthDistribution` is the standard wealth implementation's
+internal selector; custom distributions subtype `AbstractWealthDistribution`
+and do not touch it.
 
 ## Not here yet
 

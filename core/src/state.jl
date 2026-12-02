@@ -195,7 +195,7 @@ function _assign_roles!(state::SimState, cfg::ConsumerSupplierTransactions)
 end
 
 function reset_state!(state::SimState, cfg::SimConfig)
-    n = cfg.population.count
+    n = population_count(cfg.population)
 
     if state.n != n
         resize!(state.wealth, n)
@@ -260,7 +260,7 @@ function reset_state!(state::SimState, cfg::SimConfig)
     state.government_debt = cfg.government.initial_debt
     state.vat_collected = MONEY_ZERO
     state.gdp_factor = 1.0
-    state.gdp_target = cfg.gdp.per_capita * n
+    state.gdp_target = gdp_initial_target(cfg.gdp, n)
     state.loan_pool = MONEY_ZERO
     state.loan_initialized = false
     state.loan_collapsed = false
@@ -274,7 +274,7 @@ function reset_state!(state::SimState, cfg::SimConfig)
     state.loan_growth = 0.0
     state.loan_profit = 0.0
 
-    ages = _age_type_from_shares(n, cfg.population.age_shares)
+    ages = _age_type_from_shares(n, population_age_shares(cfg.population))
     for i in 1:n
         state.alive[i] = UInt8(1)
         state.age_type[i] = ages[i]
@@ -284,30 +284,39 @@ function reset_state!(state::SimState, cfg::SimConfig)
     typed_suppliers = !suppliers_gi_eligible(cfg.transactions) &&
                       supplier_count(cfg.transactions) > 0
 
-    if isempty(cfg.population.gi_eligible)
+    eligible = population_gi_eligible(cfg.population)
+    if isempty(eligible)
         for i in 1:n
             state.gi_eligible[i] = typed_suppliers && state.actor_role[i] == UInt8(1) ?
                 UInt8(0) : UInt8(1)
         end
     else
-        copyto!(state.gi_eligible, cfg.population.gi_eligible)
+        copyto!(state.gi_eligible, eligible)
     end
 
-    if cfg.wealth.distribution === WealthDistribution.EQUAL
+    apply_wealth!(state, cfg.wealth)
+
+    return state
+end
+
+"""Standard initial-wealth distribution. A custom distribution implements
+`apply_wealth!(state, ::MyWealth)`."""
+function apply_wealth!(state::SimState, w::WealthConfig)
+    n = state.n
+    if w.distribution === WealthDistribution.EQUAL
         for i in 1:n
-            state.wealth[i] = cfg.wealth.equal_amount
+            state.wealth[i] = w.equal_amount
         end
-    elseif cfg.wealth.distribution === WealthDistribution.CUSTOM
+    elseif w.distribution === WealthDistribution.CUSTOM
         fill!(state.wealth, MONEY_ZERO)
-        for i in 1:min(n, length(cfg.wealth.custom))
-            state.wealth[i] = cfg.wealth.custom[i]
+        for i in 1:min(n, length(w.custom))
+            state.wealth[i] = w.custom[i]
         end
     else # CONCENTRATED
         fill!(state.wealth, MONEY_ZERO)
-        state.wealth[1] = cfg.wealth.equal_amount * n
+        state.wealth[1] = w.equal_amount * n
     end
-
-    return state
+    return nothing
 end
 
 mutable struct ResultBuffers
