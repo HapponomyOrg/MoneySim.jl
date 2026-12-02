@@ -30,12 +30,12 @@ using EconoSimCore
             population = PopulationConfig(count = 10),
             wealth = WealthConfig(distribution = WealthDistribution.EQUAL,
                                   equal_amount = money(100)),
-            money = MoneyConfig(model = MoneyModel.SUMSY,
+            money = SuMSyMoney(
                                 interval = 10,
                                 guaranteed_income = money(0),
                                 demurrage = make_tiers(0.0)),
-            transactions = TransactionConfig(enabled = false),
-            tax = TaxConfig(kind = TaxKind.NONE))
+            transactions = YardSaleTransactions(enabled = false),
+            tax = NoTax())
 
         result = run_simulation(cfg)
         @test result.periods == 10
@@ -60,12 +60,12 @@ using EconoSimCore
             population = PopulationConfig(count = 100),
             wealth = WealthConfig(distribution = WealthDistribution.EQUAL,
                                   equal_amount = money(0)),
-            money = MoneyConfig(model = MoneyModel.SUMSY,
+            money = SuMSyMoney(
                                 interval = 30,
                                 guaranteed_income = money(2_000),
                                 demurrage = make_tiers(0.01)),
-            transactions = TransactionConfig(enabled = false),
-            tax = TaxConfig(kind = TaxKind.NONE))
+            transactions = YardSaleTransactions(enabled = false),
+            tax = NoTax())
 
         result = run_simulation(cfg)
         @test result.periods == 1_000
@@ -84,12 +84,12 @@ using EconoSimCore
         state.income[3] = money(5_000)
 
         brackets = [money(1_000), money(5_000), typemax(Money)]
-        cfg = TaxConfig(kind = TaxKind.INCOME, interval = 1,
+        cfg = IncomeTax(interval = 1,
                         recipient = TaxRecipient.DESTROY,
                         brackets = brackets,
                         bracket_rates = Int64[100_000, 200_000, 300_000])
 
-        collected = tax_step_income!(state, cfg, 1)
+        collected = tax_step!(state, cfg, 1)
         @test collected == money(1_300)
         @test state.income == fill(zero(Money), 3)
         @test state.wealth[1] == money(900)
@@ -102,13 +102,13 @@ using EconoSimCore
         state.income[1] = money(1_000)
         state.income[2] = money(2_000)
         state.income[3] = money(5_000)
-        cfg = TaxConfig(kind = TaxKind.INCOME, interval = 1,
+        cfg = IncomeTax(interval = 1,
                         recipient = TaxRecipient.DESTROY,
                         brackets = brackets,
                         bracket_rates = Int64[100_000, 200_000, 300_000],
                         target_revenue = money(650),
                         scale_to_target = true)
-        collected = tax_step_income!(state, cfg, 1)
+        collected = tax_step!(state, cfg, 1)
         @test collected == money(650)
         @test isapprox(state.tax_scale, 0.5; atol = 1e-9)
 
@@ -117,13 +117,13 @@ using EconoSimCore
         state.income[1] = money(1_000)
         state.income[2] = money(2_000)
         state.income[3] = money(5_000)
-        cfg = TaxConfig(kind = TaxKind.INCOME, interval = 1,
+        cfg = IncomeTax(interval = 1,
                         recipient = TaxRecipient.DESTROY,
                         brackets = brackets,
                         bracket_rates = Int64[100_000, 200_000, 300_000],
                         target_revenue = money(1_950),
                         scale_to_target = true)
-        collected = tax_step_income!(state, cfg, 1)
+        collected = tax_step!(state, cfg, 1)
         @test collected == money(1_950)
         @test isapprox(state.tax_scale, 1.5; atol = 1e-9)
     end
@@ -131,7 +131,7 @@ using EconoSimCore
     @testset "government deficit" begin
         state = SimState(10)
         state.wealth .= money(1_000)
-        tax = TaxConfig(kind = TaxKind.NONE)
+        tax = NoTax()
 
         government = GovernmentConfig(enabled = true,
                                       expenses = money(1_500),
@@ -157,15 +157,15 @@ using EconoSimCore
             population = PopulationConfig(count = 50),
             wealth = WealthConfig(distribution = WealthDistribution.EQUAL,
                                   equal_amount = money(1_000)),
-            money = MoneyConfig(model = MoneyModel.SUMSY,
+            money = SuMSyMoney(
                                 interval = 1,
                                 guaranteed_income = money(0),
                                 demurrage = make_tiers(0.0)),
-            transactions = TransactionConfig(enabled = true,
+            transactions = YardSaleTransactions(enabled = true,
                                              transactions_per_step = 200,
                                              transfer_rate = 0.2,
                                              wealth_advantage = 0.2),
-            tax = TaxConfig(kind = TaxKind.NONE))
+            tax = NoTax())
 
         result = run_simulation(cfg)
         @test result.periods == 10
@@ -180,11 +180,11 @@ using EconoSimCore
         state.wealth[2] = money(200)
         scripted = Rng([0, 1, 0])
         moved = yardsale_transfer!(state,
-                                   TransactionConfig(enabled = true,
+                                   YardSaleTransactions(enabled = true,
                                                      transactions_per_step = 1,
                                                      transfer_rate = 0.2,
                                                      wealth_advantage = 0.0),
-                                   MoneyConfig(model = MoneyModel.FIXED, interval = 1),
+                                   FixedMoney(),
                                    scripted, 150.0, 1)
         @test moved == money(20)
         @test state.wealth[1] == money(120)
@@ -200,10 +200,10 @@ using EconoSimCore
                 population = population,
                 wealth = WealthConfig(distribution = WealthDistribution.EQUAL,
                                       equal_amount = money(100)),
-                money = MoneyConfig(model = MoneyModel.SUMSY, interval = 1,
+                money = SuMSyMoney(interval = 1,
                                     guaranteed_income = money(0),
                                     demurrage = make_tiers(0.0)),
-                transactions = TransactionConfig(enabled = false))
+                transactions = YardSaleTransactions(enabled = false))
             state = SimState(population.count)
             results = ResultBuffers(periods)
             run_simulation!(cfg, state, results)
@@ -234,13 +234,13 @@ using EconoSimCore
             population = PopulationConfig(count = 10),
             wealth = WealthConfig(distribution = WealthDistribution.EQUAL,
                                   equal_amount = money(100)),
-            money = MoneyConfig(model = MoneyModel.SUMSY, interval = 1,
+            money = SuMSyMoney(interval = 1,
                                 guaranteed_income = money(0),
                                 demurrage = make_tiers(0.0)),
-            transactions = TransactionConfig(enabled = false),
-            adaptations = AdaptationConfig(inject_enabled = true,
-                                           inject_amount = money(1_000),
-                                           inject_interval = 1)))
+            transactions = YardSaleTransactions(enabled = false),
+            adaptations = standard_adaptations(inject_total = true,
+                                                inject_amount = money(1_000),
+                                                inject_interval = 1)))
         @test injected.total[end] == 2_000.0
 
         destroyed = run_simulation(SimConfig(
@@ -248,13 +248,13 @@ using EconoSimCore
             population = PopulationConfig(count = 10),
             wealth = WealthConfig(distribution = WealthDistribution.EQUAL,
                                   equal_amount = money(1_000)),
-            money = MoneyConfig(model = MoneyModel.SUMSY, interval = 1,
+            money = SuMSyMoney(interval = 1,
                                 guaranteed_income = money(0),
                                 demurrage = make_tiers(0.0)),
-            transactions = TransactionConfig(enabled = false),
-            adaptations = AdaptationConfig(destroy_enabled = true,
-                                           destroy_amount = money(1_000),
-                                           destroy_interval = 1)))
+            transactions = YardSaleTransactions(enabled = false),
+            adaptations = standard_adaptations(destroy_total = true,
+                                                destroy_amount = money(1_000),
+                                                destroy_interval = 1)))
         @test destroyed.total[end] == 9_000.0
     end
 
@@ -264,10 +264,10 @@ using EconoSimCore
             population = PopulationConfig(count = 10),
             wealth = WealthConfig(distribution = WealthDistribution.EQUAL,
                                   equal_amount = money(1_000)),
-            money = MoneyConfig(model = MoneyModel.SUMSY, interval = 1,
+            money = SuMSyMoney(interval = 1,
                                 guaranteed_income = money(0),
                                 demurrage = make_tiers(0.0)),
-            transactions = TransactionConfig(enabled = false,
+            transactions = YardSaleTransactions(enabled = false,
                                              transfer_rate = 0.2),
             gdp = GdpConfig(enabled = true, per_capita = money(50)))
 
@@ -286,12 +286,12 @@ using EconoSimCore
                 population = PopulationConfig(count = 10),
                 wealth = WealthConfig(distribution = WealthDistribution.EQUAL,
                                       equal_amount = money(1_000)),
-                money = MoneyConfig(model = MoneyModel.SUMSY,
+                money = SuMSyMoney(
                                     interval = 1,
                                     guaranteed_income = money(0),
                                     demurrage = make_tiers(0.0)),
-                transactions = TransactionConfig(enabled = false),
-                tax = TaxConfig(kind = TaxKind.WEALTH, rate = 0.10, interval = 1,
+                transactions = YardSaleTransactions(enabled = false),
+                tax = WealthTax(rate = 0.10, interval = 1,
                                 recipient = kind, recipient_actor = actor))
             return run_simulation(cfg)
         end
@@ -320,11 +320,11 @@ using EconoSimCore
             population = PopulationConfig(count = 3),
             wealth = WealthConfig(distribution = WealthDistribution.CUSTOM,
                                   custom = [money(100), money(200), money(300)]),
-            money = MoneyConfig(model = MoneyModel.SUMSY, interval = 1,
+            money = SuMSyMoney(interval = 1,
                                 guaranteed_income = money(0),
                                 demurrage = make_tiers(0.0)),
-            transactions = TransactionConfig(enabled = false),
-            tax = TaxConfig(kind = TaxKind.NONE)))
+            transactions = YardSaleTransactions(enabled = false),
+            tax = NoTax()))
         @test custom.total[end] == 600.0
         @test custom.min[end] == 100.0
         @test custom.max[end] == 300.0
@@ -334,11 +334,11 @@ using EconoSimCore
             population = PopulationConfig(count = 10),
             wealth = WealthConfig(distribution = WealthDistribution.CONCENTRATED,
                                   equal_amount = money(100)),
-            money = MoneyConfig(model = MoneyModel.SUMSY, interval = 1,
+            money = SuMSyMoney(interval = 1,
                                 guaranteed_income = money(0),
                                 demurrage = make_tiers(0.0)),
-            transactions = TransactionConfig(enabled = false),
-            tax = TaxConfig(kind = TaxKind.NONE)))
+            transactions = YardSaleTransactions(enabled = false),
+            tax = NoTax()))
         @test concentrated.total[end] == 1_000.0
         @test isapprox(concentrated.gini[end], 0.9; atol = 1e-9)
     end
@@ -349,13 +349,11 @@ using EconoSimCore
             population = PopulationConfig(count = 10),
             wealth = WealthConfig(distribution = WealthDistribution.EQUAL,
                                   equal_amount = money(1_000)),
-            money = MoneyConfig(model = MoneyModel.DEBT_BASED, interval = 1,
-                                guaranteed_income = money(0),
-                                demurrage = make_tiers(0.0), interest_rate = 0),
-            transactions = TransactionConfig(enabled = false),
-            bank = BankConfig(enabled = true, actor_index = 1,
-                              lending_amount = money(1_000),
-                              lending_targets = 2))
+            money = DebtBasedMoney(interval = 1, interest_rate = 0,
+                                   bank = BankConfig(enabled = true, actor_index = 1,
+                                                     lending_amount = money(1_000),
+                                                     lending_targets = 2)),
+            transactions = YardSaleTransactions(enabled = false))
         state = SimState(10)
         results = ResultBuffers(1)
         run_simulation!(cfg, state, results)
@@ -368,21 +366,19 @@ using EconoSimCore
         state = SimState(2)
         state.wealth .= money(1_000)
         state.debt[2] = money(1_000)
-        money_cfg = MoneyConfig(model = MoneyModel.DEBT_BASED, interval = 1,
-                                interest_rate = ppm(0.01))
-        bank = BankConfig(enabled = true, actor_index = 1)
-        bank_step!(state, money_cfg, bank)
+        money_cfg = DebtBasedMoney(interval = 1, interest_rate = 0.01,
+                                   bank = BankConfig(enabled = true, actor_index = 1))
+        bank_step!(state, money_cfg)
         @test state.wealth[1] == money(1_010)
         @test state.wealth[2] == money(990)
 
         state = SimState(2)
         state.wealth .= money(1_000)
         state.debt[2] = money(1_000)
-        bank = BankConfig(enabled = true, actor_index = 1,
-                          repayment_rate = 0.1)
-        repay_cfg = MoneyConfig(model = MoneyModel.DEBT_BASED, interval = 1,
-                                interest_rate = 0)
-        bank_step!(state, repay_cfg, bank)
+        repay_cfg = DebtBasedMoney(interval = 1, interest_rate = 0,
+                                   bank = BankConfig(enabled = true, actor_index = 1,
+                                                     repayment_rate = 0.1))
+        bank_step!(state, repay_cfg)
         @test state.wealth[2] == money(900)
         @test state.debt[2] == money(900)
     end
@@ -394,12 +390,11 @@ using EconoSimCore
             population = PopulationConfig(count = 2),
             wealth = WealthConfig(distribution = WealthDistribution.EQUAL,
                                   equal_amount = money(1_000)),
-            money = MoneyConfig(model = MoneyModel.LOAN_CIRCUIT, interval = 1,
-                                interest_rate = ppm(0.10)),
-            transactions = TransactionConfig(enabled = false),
-            loan_circuit = LoanCircuitConfig(enabled = true,
-                                             profit_rate = 0.05,
-                                             maturity = 1, mode = 0))
+            money = LoanCircuitMoney(interest_rate = 0.10,
+                                     loan = LoanCircuitConfig(enabled = true,
+                                                              profit_rate = 0.05,
+                                                              maturity = 1, mode = 0)),
+            transactions = YardSaleTransactions(enabled = false))
         state = SimState(2)
         results = ResultBuffers(1)
         run_simulation!(growth_cfg, state, results)
@@ -417,15 +412,14 @@ using EconoSimCore
                 population = PopulationConfig(count = 100),
                 wealth = WealthConfig(distribution = WealthDistribution.EQUAL,
                                       equal_amount = money(100)),
-                money = MoneyConfig(model = MoneyModel.LOAN_CIRCUIT, interval = 1,
-                                    interest_rate = ppm(0.15)),
-                transactions = TransactionConfig(enabled = true,
+                money = LoanCircuitMoney(interest_rate = 0.15,
+                                         loan = LoanCircuitConfig(enabled = true,
+                                                                  profit_rate = profit,
+                                                                  maturity = 20, mode = 1)),
+                transactions = YardSaleTransactions(enabled = true,
                                                  transactions_per_step = 2_000,
                                                  transfer_rate = 0.2,
-                                                 wealth_advantage = 0.0),
-                loan_circuit = LoanCircuitConfig(enabled = true,
-                                                 profit_rate = profit,
-                                                 maturity = 20, mode = 1))
+                                                 wealth_advantage = 0.0))
         end
 
         one = run_simulation(loan_cfg(1, 0.008))
@@ -464,7 +458,7 @@ using EconoSimCore
 
         cfg = country_config(be; actors = 200, periods = 12,
                              wealth_distribution = WealthDistribution.CUSTOM,
-                             tax_kind = TaxKind.NONE,
+                             tax = NoTax(),
                              government_enabled = false,
                              record_interval = 12)
         result = run_simulation(cfg)
@@ -475,7 +469,7 @@ using EconoSimCore
         # Paper-3 direction checks at a 1,000-actor sample.
         a1 = country_config(be; actors = 1_000, periods = 120,
                             wealth_distribution = WealthDistribution.CUSTOM,
-                            tax_kind = TaxKind.NONE,
+                            tax = NoTax(),
                             government_enabled = false,
                             record_interval = 12)
         r1 = run_simulation(a1)
@@ -486,7 +480,7 @@ using EconoSimCore
                      population_total(be))
         a3 = country_config(be; actors = 1_000, periods = 120,
                             wealth_distribution = WealthDistribution.CUSTOM,
-                            tax_kind = TaxKind.INCOME, tax_interval = 12,
+                             tax_interval = 12,
                             target_revenue = target,
                             government_enabled = false,
                             record_interval = 12)
@@ -504,13 +498,13 @@ using EconoSimCore
                 population = PopulationConfig(count = 30),
                 wealth = WealthConfig(distribution = WealthDistribution.EQUAL,
                                       equal_amount = money(1_000)),
-                money = MoneyConfig(model = MoneyModel.SUMSY, interval = 1,
+                money = SuMSyMoney(interval = 1,
                                     guaranteed_income = money(0),
                                     demurrage = make_tiers(0.0)),
-                transactions = TransactionConfig(enabled = true,
+                transactions = YardSaleTransactions(enabled = true,
                                                  transactions_per_step = 50,
                                                  transfer_rate = 0.2),
-                tax = TaxConfig(kind = TaxKind.NONE))
+                tax = NoTax())
             return run_simulation(cfg).gini
         end
 
@@ -523,23 +517,23 @@ using EconoSimCore
         state.wealth[1] = money(1_000)
         state.wealth[2] = money(2_000)
         state.wealth[3] = money(5_000)
-        cfg = TaxConfig(kind = TaxKind.DEMURRAGE, interval = 1,
+        cfg = DemurrageTax(interval = 1,
                         recipient = TaxRecipient.DESTROY,
                         brackets = [money(1_000), money(5_000), typemax(Money)],
                         bracket_rates = Int64[100_000, 200_000, 300_000])
-        collected = tax_step_demurrage!(state, cfg, MoneyConfig(), 1)
+        collected = tax_step!(state, cfg, SuMSyMoney(), 1)
         @test collected == money(1_300)
         @test state.wealth == [money(900), money(1_700), money(4_100)]
 
         state = SimState(2)
         state.wealth[1] = money(1_000)
         state.wealth[2] = money(600)
-        money_cfg = MoneyConfig(demurrage_free = money(500))
-        flat = TaxConfig(kind = TaxKind.DEMURRAGE, interval = 1,
+        money_cfg = SuMSyMoney(demurrage_free = money(500))
+        flat = DemurrageTax(interval = 1,
                          recipient = TaxRecipient.DESTROY,
                          brackets = [typemax(Money)],
                          bracket_rates = Int64[ppm(0.10)])
-        collected = tax_step_demurrage!(state, flat, money_cfg, 1)
+        collected = tax_step!(state, flat, money_cfg, 1)
         @test collected == money(60)
         @test state.wealth == [money(950), money(590)]
     end
@@ -552,7 +546,7 @@ using EconoSimCore
         end
         vat = VatConfig(enabled = true, rate = 0.10, interval = 1,
                         recipient = TaxRecipient.DESTROY)
-        collected = vat_step!(state, vat, TaxConfig(kind = TaxKind.NONE), 1)
+        collected = vat_step!(state, vat, NoTax(), 1)
         @test isapprox(currency(collected), 272.7273; atol = 1e-3)
         @test isapprox(currency(state.wealth[1]), 909.0909; atol = 1e-3)
         @test all(iszero, state.vat_eligible)
@@ -563,7 +557,7 @@ using EconoSimCore
         deduct = VatConfig(enabled = true, rate = 0.10, interval = 1,
                            deduct_from_taxes = true,
                            recipient = TaxRecipient.DESTROY)
-        vat_step!(state, deduct, TaxConfig(kind = TaxKind.NONE), 1)
+        vat_step!(state, deduct, NoTax(), 1)
         @test state.vat_deduction[1] == money(90.9091)
 
         # Projected income is part of the first VAT window, matching legacy
@@ -571,18 +565,18 @@ using EconoSimCore
         notional_cfg = SimConfig(
             periods = 1,
             population = PopulationConfig(count = 2),
-            tax = TaxConfig(kind = TaxKind.NONE,
-                            notional = [money(100), money(200)]))
+            tax = NoTax(),
+            initial_income = [money(100), money(200)])
         notional_state = SimState(2)
         reset_state!(notional_state, notional_cfg)
         @test notional_state.vat_eligible == [money(100), money(200)]
 
-        income_tax = TaxConfig(kind = TaxKind.INCOME, interval = 1,
+        income_tax = IncomeTax(interval = 1,
                                recipient = TaxRecipient.DESTROY,
                                brackets = [typemax(Money)],
                                bracket_rates = Int64[ppm(0.20)])
         state.income[1] = money(1_000)
-        collected = tax_step_income!(state, income_tax, 1)
+        collected = tax_step!(state, income_tax, 1)
         @test isapprox(currency(collected), 109.0909; atol = 1e-3)
         @test state.vat_deduction[1] == MONEY_ZERO
     end
@@ -593,9 +587,9 @@ using EconoSimCore
             population = PopulationConfig(count = 10),
             wealth = WealthConfig(distribution = WealthDistribution.EQUAL,
                                   equal_amount = money(100)),
-            money = MoneyConfig(model = MoneyModel.FIXED, interval = 1),
-            transactions = TransactionConfig(enabled = false),
-            tax = TaxConfig(kind = TaxKind.NONE))
+            money = FixedMoney(),
+            transactions = YardSaleTransactions(enabled = false),
+            tax = NoTax())
         result = run_simulation(cfg)
         @test result.total[end] == 1_000.0
         @test result.mean[end] == 100.0
@@ -608,12 +602,12 @@ using EconoSimCore
                                           age_shares = Int64[3_334, 3_333, 3_333]),
             wealth = WealthConfig(distribution = WealthDistribution.EQUAL,
                                   equal_amount = money(0)),
-            money = MoneyConfig(model = MoneyModel.SUMSY, interval = 1,
+            money = SuMSyMoney(interval = 1,
                                 guaranteed_income = money(0),
                                 demurrage = make_tiers(0.0),
                                 typed_guaranteed_income =
                                     [money(100), money(200), money(300)]),
-            transactions = TransactionConfig(enabled = false))
+            transactions = YardSaleTransactions(enabled = false))
         state = SimState(3)
         results = ResultBuffers(1)
         run_simulation!(cfg, state, results)
@@ -643,15 +637,15 @@ using EconoSimCore
                                               gi_eligible = eligible_flags),
                 wealth = WealthConfig(distribution = WealthDistribution.EQUAL,
                                       equal_amount = initial),
-                money = MoneyConfig(model = MoneyModel.SUMSY, interval = 30,
+                money = SuMSyMoney(interval = 30,
                                     guaranteed_income = money(2_000),
                                     demurrage = demurrage),
-                transactions = TransactionConfig(enabled = transactions > 0,
+                transactions = YardSaleTransactions(enabled = transactions > 0,
                                                  transactions_per_step = transactions,
                                                  transfer_rate = 0.2),
-                adaptations = AdaptationConfig(equal_distribution = equal,
+                adaptations = standard_adaptations(equal_distribution = equal,
                                                equal_interval = 30),
-                tax = TaxConfig(kind = TaxKind.NONE))
+                tax = NoTax())
             return run_simulation(cfg).total[end]
         end
 
@@ -682,14 +676,14 @@ using EconoSimCore
                                           gi_eligible = fill(UInt8(1), n)),
             wealth = WealthConfig(distribution = WealthDistribution.EQUAL,
                                   equal_amount = money(200_000)),
-            money = MoneyConfig(model = MoneyModel.SUMSY, interval = 30,
+            money = SuMSyMoney(interval = 30,
                                 guaranteed_income = money(2_000),
                                 demurrage = make_tiers(0.01),
                                 granularity = 1),
-            transactions = TransactionConfig(enabled = true,
+            transactions = YardSaleTransactions(enabled = true,
                                              transactions_per_step = 200,
                                              transfer_rate = 0.2),
-            tax = TaxConfig(kind = TaxKind.NONE))
+            tax = NoTax())
         result = run_simulation(cfg)
         @test all(isfinite, result.total)
         @test all(>(0.0), result.total)
@@ -711,14 +705,14 @@ using EconoSimCore
                 population = PopulationConfig(count = n),
                 wealth = WealthConfig(distribution = WealthDistribution.CUSTOM,
                                       custom = custom),
-                money = MoneyConfig(model = MoneyModel.SUMSY, interval = 30,
+                money = SuMSyMoney(interval = 30,
                                     guaranteed_income = money(2_000),
                                     demurrage = demurrage),
-                transactions = TransactionConfig(
-                    enabled = true, model = TransactionModel.CONSUMER_SUPPLIER,
+                transactions = ConsumerSupplierTransactions(
+                    enabled = true,
                     suppliers = 1, consumers_per_supplier = consumers,
                     demand = demand, price = money(price)),
-                tax = TaxConfig(kind = TaxKind.NONE))
+                tax = NoTax())
             state = SimState(n)
             results = ResultBuffers(30)
             run_simulation!(cfg, state, results)
@@ -746,16 +740,15 @@ using EconoSimCore
             population = PopulationConfig(count = 100),
             wealth = WealthConfig(distribution = WealthDistribution.EQUAL,
                                   equal_amount = money(10_000)),
-            money = MoneyConfig(model = MoneyModel.LOAN_CIRCUIT, interval = 1,
-                                interest_rate = ppm(0.05)),
-            transactions = TransactionConfig(enabled = true,
+            money = LoanCircuitMoney(interest_rate = 0.05,
+                                     loan = LoanCircuitConfig(
+                                         enabled = true, mode = 0, maturity = 20,
+                                         random_mode = LoanRandomMode.GROWTH,
+                                         min_value = 0.02, max_value = 0.12,
+                                         relative_profit = 0.0, no_loss = true)),
+            transactions = YardSaleTransactions(enabled = true,
                                              transactions_per_step = 2_000,
-                                             transfer_rate = 0.2),
-            loan_circuit = LoanCircuitConfig(
-                enabled = true, mode = 0, maturity = 20,
-                random_mode = LoanRandomMode.GROWTH,
-                min_value = 0.02, max_value = 0.12,
-                relative_profit = 0.0, no_loss = true))
+                                             transfer_rate = 0.2))
         result = run_simulation(growth)
         @test result.periods == 500
         @test all(isfinite, result.total)
@@ -768,17 +761,17 @@ using EconoSimCore
             population = PopulationConfig(count = 100),
             wealth = WealthConfig(distribution = WealthDistribution.EQUAL,
                                   equal_amount = money(10_000)),
-            money = MoneyConfig(model = MoneyModel.LOAN_CIRCUIT, interval = 1,
-                                interest_rate = ppm(0.15)),
-            transactions = TransactionConfig(enabled = true,
+            money = LoanCircuitMoney(interest_rate = 0.15,
+                                     loan = LoanCircuitConfig(
+                                         enabled = true, mode = 1,
+                                         profit_rate = 0.008, maturity = 20,
+                                         random_mode = LoanRandomMode.LOAN_RATE,
+                                         min_value = 0.10, max_value = 0.20,
+                                         min_maturity = 10, max_maturity = 30,
+                                         relative_profit = 0.008, no_loss = true)),
+            transactions = YardSaleTransactions(enabled = true,
                                              transactions_per_step = 2_000,
-                                             transfer_rate = 0.2),
-            loan_circuit = LoanCircuitConfig(
-                enabled = true, mode = 1, profit_rate = 0.008, maturity = 20,
-                random_mode = LoanRandomMode.LOAN_RATE,
-                min_value = 0.10, max_value = 0.20,
-                min_maturity = 10, max_maturity = 30,
-                relative_profit = 0.008, no_loss = true))
+                                             transfer_rate = 0.2))
         result = run_simulation(loan_rate)
         @test 0 < result.periods <= 500
         @test all(isfinite, result.total)

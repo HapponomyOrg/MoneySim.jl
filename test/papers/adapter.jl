@@ -133,13 +133,6 @@ function _paper1_core(scenario)
     # scaled-Int64 core cannot represent the paper's m30 stable trajectory
     # (it reaches ~10^26 currency). Compare at a scaled M0 instead.
     m0 = 10_000
-    money = MC.MoneyConfig(
-        model = MC.MoneyModel.LOAN_CIRCUIT,
-        interval = 1,
-        guaranteed_income = EC.MONEY_ZERO,
-        demurrage = EC.NO_DEM_TIERS,
-        interest_rate = EC.ppm(rate),
-    )
     loan = MC.LoanCircuitConfig(
         enabled = true,
         mode = mode,
@@ -153,6 +146,7 @@ function _paper1_core(scenario)
         relative_profit = relative_profit,
         no_loss = no_loss,
     )
+    money = MC.LoanCircuitMoney(interest_rate = rate, loan = loan)
     cfg = MC.SimConfig(
         periods = cycles,
         seed = 42,
@@ -161,8 +155,7 @@ function _paper1_core(scenario)
         population = MC.PopulationConfig(count = actors),
         wealth = MC.WealthConfig(distribution = MC.WealthDistribution.EQUAL,
                                  equal_amount = EC.money(m0 / actors)),
-        transactions = MC.TransactionConfig(enabled = false),
-        loan_circuit = loan,
+        transactions = MC.YardSaleTransactions(enabled = false),
     )
     result = if scenario.kind === :random_g || scenario.kind === :random_lr
         # These paper runs intentionally exceed the scaled-Int64 range; the
@@ -281,28 +274,28 @@ end
 function _paper2_core_adaptation(params, tiers, base_wealth)
     name = get(params, :adaptation, :none)
     name === :equal_distribution &&
-        return MC.AdaptationConfig(equal_distribution = true,
-                                   equal_interval = params.interval)
+        return MC.standard_adaptations(equal_distribution = true,
+                                       equal_interval = params.interval)
     name === :one_time_injection &&
-        return MC.AdaptationConfig(
-            inject_mode = MC.AdaptationMode.PER_ACTOR,
+        return MC.standard_adaptations(
+            inject_per_actor = true,
             inject_amount = base_wealth, inject_interval = 1,
             inject_one_time = true)
     name === :constant_injection &&
-        return MC.AdaptationConfig(
-            inject_mode = MC.AdaptationMode.PER_ACTOR,
+        return MC.standard_adaptations(
+            inject_per_actor = true,
             inject_amount = EC.money(params.gi / 2),
             inject_interval = params.interval)
     name === :one_time_destruction &&
-        return MC.AdaptationConfig(
-            destroy_mode = MC.AdaptationMode.HALF_BALANCE,
+        return MC.standard_adaptations(
+            destroy_half = true,
             destroy_one_time = true)
     name === :constant_destruction &&
-        return MC.AdaptationConfig(
-            destroy_mode = MC.AdaptationMode.PER_ACTOR,
+        return MC.standard_adaptations(
+            destroy_per_actor = true,
             destroy_amount = EC.money(params.gi / 2),
             destroy_interval = params.interval)
-    return MC.AdaptationConfig()
+    return MC.AdaptationSchedule()
 end
 
 function _paper2_core_sumsy(params)
@@ -334,8 +327,7 @@ function _paper2_core_sumsy(params)
         record_interval = Int(params.interval),
         population = MC.PopulationConfig(count = n, gi_eligible = gi),
         wealth = wealth,
-        money = MC.MoneyConfig(
-            model = MC.MoneyModel.SUMSY,
+        money = MC.SuMSyMoney(
             interval = Int(params.interval),
             guaranteed_income = EC.money(params.gi),
             demurrage = demurrage,
@@ -343,13 +335,13 @@ function _paper2_core_sumsy(params)
             granularity = get(params, :transactional, false) ? 1 :
                         Int(params.interval),
         ),
-        transactions = MC.TransactionConfig(
+        transactions = MC.YardSaleTransactions(
             enabled = params.transactions > 0,
             transactions_per_step = Int(params.transactions),
             transfer_rate = 0.2,
         ),
         adaptations = _paper2_core_adaptation(params, demurrage, base_wealth),
-        tax = MC.TaxConfig(kind = MC.TaxKind.NONE),
+        tax = MC.NoTax(),
     )
     result = MC.run_simulation(cfg)
     return Paper2Result(result.total[end], maximum(result.total),
@@ -396,22 +388,20 @@ function _paper2_core_consumer(params, case)
         population = MC.PopulationConfig(count = n),
         wealth = MC.WealthConfig(distribution = MC.WealthDistribution.CUSTOM,
                                  custom = custom),
-        money = MC.MoneyConfig(
-            model = MC.MoneyModel.SUMSY,
+        money = MC.SuMSyMoney(
             interval = Int(params.interval),
             guaranteed_income = EC.money(params.gi),
             demurrage = demurrage,
             demurrage_free = demurrage_free,
         ),
-        transactions = MC.TransactionConfig(
+        transactions = MC.ConsumerSupplierTransactions(
             enabled = true,
-            model = MC.TransactionModel.CONSUMER_SUPPLIER,
             suppliers = 1,
             consumers_per_supplier = Int(case.consumers),
             demand = Int(case.fulfilled_demand),
             price = EC.money(case.net_profit),
         ),
-        tax = MC.TaxConfig(kind = MC.TaxKind.NONE),
+        tax = MC.NoTax(),
     )
     state = MC.SimState(n)
     results = MC.ResultBuffers(1)
@@ -509,13 +499,12 @@ function _paper3_core_config(scenario, actors, years; seed = 42)
         # rounded to four decimals before `make_tiers`.
         rate = round(Float64(country.sumsy.flat_gi.value) /
                      Float64(per_capita.value), digits = 4)
-        MC.MoneyConfig(model = MC.MoneyModel.SUMSY,
-                       interval = country.sumsy.interval,
-                       guaranteed_income = country.sumsy.flat_gi,
-                       demurrage = EC.make_tiers(rate),
-                       demurrage_free = country.sumsy.demurrage_free)
+        MC.SuMSyMoney(interval = country.sumsy.interval,
+                      guaranteed_income = country.sumsy.flat_gi,
+                      demurrage = EC.make_tiers(rate),
+                      demurrage_free = country.sumsy.demurrage_free)
     else
-        MC.MoneyConfig(model = MC.MoneyModel.FIXED, interval = 1)
+        MC.FixedMoney()
     end
 
     tax_interval = params.tax_interval === :year ? 12 : 1
@@ -527,20 +516,17 @@ function _paper3_core_config(scenario, actors, years; seed = 42)
 
     tax = if params.taxes === :income
         brackets = vcat(country.government.tax_brackets, [typemax(EC.Money)])
-        MC.TaxConfig(
-            kind = MC.TaxKind.INCOME,
+        MC.IncomeTax(
             interval = tax_interval,
             brackets = brackets,
             bracket_rates = copy(country.government.tax_rates),
             target_revenue = target * actors,
             scale_to_target = params.scale_tax,
-            notional = MC.unequal_income(country, actors; period = tax_interval),
             allow_negative = true,
         )
     elseif params.taxes === :demurrage
         rate = Float64(net_expenses.value) / Float64(per_capita.value)
-        MC.TaxConfig(
-            kind = MC.TaxKind.DEMURRAGE,
+        MC.DemurrageTax(
             interval = tax_interval,
             brackets = [typemax(EC.Money)],
             bracket_rates = [EC.ppm(rate)],
@@ -551,17 +537,23 @@ function _paper3_core_config(scenario, actors, years; seed = 42)
     elseif params.taxes === :gdp_flat
         rate = Float64(country.government.income.value) /
                Float64(country.government.gdp.value)
-        MC.TaxConfig(
-            kind = MC.TaxKind.INCOME,
+        MC.IncomeTax(
             interval = MONTH,
             brackets = [typemax(EC.Money)],
             bracket_rates = [EC.ppm(rate)],
             scale_to_target = false,
-            notional = MC.unequal_income(country, actors; period = MONTH),
             allow_negative = true,
         )
     else
-        MC.TaxConfig(kind = MC.TaxKind.NONE)
+        MC.NoTax()
+    end
+
+    initial_income = if params.taxes === :income
+        MC.unequal_income(country, actors; period = tax_interval)
+    elseif params.taxes === :gdp_flat
+        MC.unequal_income(country, actors; period = MONTH)
+    else
+        EC.Money[]
     end
 
     vat_rate = Float64(country.government.vat_income.value) /
@@ -599,13 +591,14 @@ function _paper3_core_config(scenario, actors, years; seed = 42)
         record_interval = 12,
         money = money,
         wealth = wealth,
-        transactions = MC.TransactionConfig(
+        transactions = MC.YardSaleTransactions(
             enabled = false,
             transfer_rate = params.wealth_transfer,
             wealth_advantage = params.zeta,
             allow_negative = true,
         ),
         tax = tax,
+        initial_income = initial_income,
         population = MC.PopulationConfig(count = actors),
         government = government,
         gdp = gdp,

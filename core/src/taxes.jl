@@ -150,10 +150,10 @@ function scale_brackets_exact(bases::Vector{Money}, brackets::Vector{Money},
 end
 
 """
-    tax_step_wealth!(state, cfg, period) -> Money
+    tax_step!(state, tax::WealthTax, money, period) -> Money
 """
-function tax_step_wealth!(state::SimState, cfg::TaxConfig, period::Int;
-                          rng = nothing)
+function tax_step!(state::SimState, cfg::WealthTax,
+                   money::AbstractMoneyModel, period::Int; rng = nothing)
     (cfg.interval > 0 && cfg.rate > 0) || return MONEY_ZERO
     mod(period, cfg.interval) == 0 || return MONEY_ZERO
 
@@ -179,7 +179,7 @@ end
 end
 
 """
-    tax_step_income!(state, cfg, period) -> Money
+    tax_step!(state, tax::IncomeTax, money, period) -> Money
 
 Assess at the start of every tax window, then collect one slice per period.
 The assessed base is the window's accumulated market income. If
@@ -187,8 +187,8 @@ The assessed base is the window's accumulated market income. If
 [0.1%, 95%]) so the assessed total meets `target_revenue`; the recorded scale
 is the raw target/projected ratio.
 """
-function tax_step_income!(state::SimState, cfg::TaxConfig, period::Int;
-                          rng = nothing)
+function tax_step!(state::SimState, cfg::IncomeTax,
+                   money::AbstractMoneyModel, period::Int; rng = nothing)
     (cfg.interval > 0 && !isempty(cfg.bracket_rates)) || return MONEY_ZERO
 
     if mod(period - 1, cfg.interval) == 0
@@ -249,15 +249,14 @@ function tax_step_income!(state::SimState, cfg::TaxConfig, period::Int;
 end
 
 """
-    tax_step_demurrage!(state, cfg, money, period) -> Money
+    tax_step!(state, tax::DemurrageTax, money, period) -> Money
 
 The demurrage tax is assessed on `balance - demurrage_free` using the same
 brackets and target scaling as the income tax. It is collected in slices and
 does not reduce the income base.
 """
-function tax_step_demurrage!(state::SimState, cfg::TaxConfig,
-                             money::MoneyConfig, period::Int;
-                             rng = nothing)
+function tax_step!(state::SimState, cfg::DemurrageTax,
+                   money::AbstractMoneyModel, period::Int; rng = nothing)
     (cfg.interval > 0 && !isempty(cfg.bracket_rates)) || return MONEY_ZERO
 
     if mod(period - 1, cfg.interval) == 0
@@ -315,9 +314,17 @@ function tax_step_demurrage!(state::SimState, cfg::TaxConfig,
     return collected
 end
 
-@inline function _demurrage_base(state::SimState, money::MoneyConfig, i::Int)
-    free = isempty(money.typed_demurrage_free) ? money.demurrage_free :
-        money.typed_demurrage_free[clamp(Int(state.age_type[i]) + 1, 1, 3)]
+@inline demurrage_free_for(::AbstractMoneyModel, state::SimState, i::Int) =
+    MONEY_ZERO
+
+@inline function demurrage_free_for(model::SuMSyMoney, state::SimState, i::Int)
+    return isempty(model.typed_demurrage_free) ? model.demurrage_free :
+        model.typed_demurrage_free[clamp(Int(state.age_type[i]) + 1, 1, 3)]
+end
+
+@inline function _demurrage_base(state::SimState, money::AbstractMoneyModel,
+                                 i::Int)
+    free = demurrage_free_for(money, state, i)
     return max(state.wealth[i] - free, MONEY_ZERO)
 end
 
@@ -329,7 +336,7 @@ rate `r` charges `r / (1 + r)` of the eligible amount, mirroring
 `scale_vat` in the legacy tax scheme. VAT is redistributed to the configured
 recipients and, when `deduct_from_taxes` is set, reduces the next assessment.
 """
-function vat_step!(state::SimState, cfg::VatConfig, tax::TaxConfig,
+function vat_step!(state::SimState, cfg::VatConfig, tax::AbstractTax,
                    period::Int; rng = nothing)
     (cfg.enabled && cfg.interval > 0) || return MONEY_ZERO
     mod(period, cfg.interval) == 0 || return MONEY_ZERO
@@ -342,7 +349,7 @@ function vat_step!(state::SimState, cfg::VatConfig, tax::TaxConfig,
         is_alive(state, i) || continue
         base = state.vat_eligible[i]
         due = Money(round(Int64, Float64(base.value) * scale))
-        if !tax.allow_negative
+        if !tax_allow_negative(tax)
             due = min(due, max(state.wealth[i], MONEY_ZERO))
         end
         due = max(due, MONEY_ZERO)
@@ -361,23 +368,15 @@ function vat_step!(state::SimState, cfg::VatConfig, tax::TaxConfig,
 end
 
 """
-    tax_step!(state, cfg, money, period) -> Money
-"""
-function tax_step!(state::SimState, cfg::TaxConfig, money::MoneyConfig,
-                   period::Int; rng = nothing)
-    if cfg.kind === TaxKind.WEALTH
-        return tax_step_wealth!(state, cfg, period; rng = rng)
-    elseif cfg.kind === TaxKind.INCOME
-        return tax_step_income!(state, cfg, period; rng = rng)
-    elseif cfg.kind === TaxKind.DEMURRAGE
-        return tax_step_demurrage!(state, cfg, money, period; rng = rng)
-    end
-    state.tax_scale = 1.0
-    return MONEY_ZERO
-end
+    tax_step!(state, tax, money, period) -> Money
 
-tax_step!(state::SimState, cfg::TaxConfig, period::Int; rng = nothing) =
-    tax_step!(state, cfg, MoneyConfig(), period; rng = rng)
+Dispatch to the tax scheme. Add a scheme by defining a method.
+"""
+tax_step!(state::SimState, ::NoTax, ::AbstractMoneyModel, ::Int; rng = nothing) =
+    (state.tax_scale = 1.0; MONEY_ZERO)
+
+tax_step!(state::SimState, cfg::AbstractTax, period::Int; rng = nothing) =
+    tax_step!(state, cfg, FixedMoney(), period; rng = rng)
 
 """
     government_step!(state, government, tax, collected)
@@ -386,17 +385,16 @@ Create the deficit when spending exceeds collected tax, add it to public debt,
 and distribute it to the tax recipients.
 """
 function government_step!(state::SimState, government::GovernmentConfig,
-                          tax::TaxConfig, collected::Money; rng = nothing)
+                          tax::AbstractTax, collected::Money; rng = nothing)
     government.enabled || return nothing
     government.deficit_spending || return nothing
     government.expenses > collected || return nothing
 
     deficit = government.expenses - collected
     state.government_debt += deficit
-    redistribute!(state, deficit, tax.recipient, tax.recipient_actor;
-                  rng = rng)
+    recipient, recipient_actor = tax_recipient(tax)
+    redistribute!(state, deficit, recipient, recipient_actor; rng = rng)
     return nothing
 end
 
-export redistribute!, bracket_tax, tax_step_wealth!, tax_step_income!
-export tax_step_demurrage!, vat_step!, tax_step!, government_step!
+export redistribute!, bracket_tax, vat_step!, tax_step!, government_step!

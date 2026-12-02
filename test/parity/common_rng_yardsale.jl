@@ -61,11 +61,11 @@ const STEPS = 8
     for i in 1:n
         state.wealth[i] = EC.money(INITIAL_WEALTH[i])
     end
-    cfg = MC.TransactionConfig(enabled = true,
+    cfg = MC.YardSaleTransactions(enabled = true,
                                transactions_per_step = TRANSACTIONS_PER_STEP,
                                transfer_rate = 0.2,
                                wealth_advantage = 0.0)
-    money = MC.MoneyConfig(model = MC.MoneyModel.FIXED, interval = 1)
+    money = MC.FixedMoney()
     core_rng = EC.Rng(42)
 
     for step in 1:STEPS
